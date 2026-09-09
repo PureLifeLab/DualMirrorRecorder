@@ -1,0 +1,339 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		486BCFB029A9A137004B555A /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFAF29A9A137004B555A /* CameraManager.swift */; };
+		486BCFB229A9A137004B555A /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFB129A9A137004B555A /* ContentView.swift */; };
+		486BCFB429A9A137004B555A /* DualShotRecorderApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFB329A9A137004B555A /* DualShotRecorderApp.swift */; };
+		486BCFB629A9A137004B555A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 486BCFB529A9A137004B555A /* Assets.xcassets */; };
+		486BCFB829A9A137004B555A /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 486BCFB729A9A137004B555A /* Preview Assets.xcassets */; };
+		486BCFC629A9A137004B555A /* DualCameraPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFC529A9A137004B555A /* DualCameraPreviewView.swift */; };
+		486BCFC829A9A137004B555A /* RecordingSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFC729A9A137004B555A /* RecordingSettingsView.swift */; };
+		486BCFCA29A9A137004B555A /* VideoProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFC929A9A137004B555A /* VideoProcessor.swift */; };
+		486BCFCC29A9A137004B555A /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFCB29A9A137004B555A /* Localization.swift */; };
+		486BCFD029A9A137004B555A /* AspectRatioPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFCF29A9A137004B555A /* AspectRatioPresets.swift */; };
+		486BCFD229A9A137004B555A /* BeautyFilterManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFD129A9A137004B555A /* BeautyFilterManager.swift */; };
+		486BCFD429A9A137004B555A /* WatermarkRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFD329A9A137004B555A /* WatermarkRenderer.swift */; };
+		486BCFD629A9A137004B555A /* PresetManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFD529A9A137004B555A /* PresetManager.swift */; };
+		486BCFD829A9A137004B555A /* VideoStorageManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFD729A9A137004B555A /* VideoStorageManager.swift */; };
+		486BCFDA29A9A137004B555A /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFD929A9A137004B555A /* GalleryView.swift */; };
+		486BCFDC29A9A137004B555A /* VideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFDB29A9A137004B555A /* VideoPlayerView.swift */; };
+		486BCFDE29A9A137004B555A /* VideoCompositor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFDD29A9A137004B555A /* VideoCompositor.swift */; };
+		486BCFE129A9A137004B555A /* PurchaseManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFE029A9A137004B555A /* PurchaseManager.swift */; };
+		486BCFE329A9A137004B555A /* PaywallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486BCFE229A9A137004B555A /* PaywallView.swift */; };
+		486BCFFB029A9A137004B555A /* en.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 486BCFFF029A9A137004B555A /* en.lproj */; };
+		486BCFFB129A9A137004B555A /* zh-Hans.lproj in Resources */ = {isa = PBXBuildFile; fileRef = 486BCFFF129A9A137004B555A /* zh-Hans.lproj */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		486BCFAF29A9A137004B555A /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
+		486BCFB129A9A137004B555A /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		486BCFB329A9A137004B555A /* DualShotRecorderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualShotRecorderApp.swift; sourceTree = "<group>"; };
+		486BCFB529A9A137004B555A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		486BCFB729A9A137004B555A /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
+		486BCFB929A9A137004B555A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		486BCFBD29A9A137004B555A /* DualMirrorRecorder.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DualMirrorRecorder.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		486BCFC529A9A137004B555A /* DualCameraPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualCameraPreviewView.swift; sourceTree = "<group>"; };
+		486BCFC729A9A137004B555A /* RecordingSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingSettingsView.swift; sourceTree = "<group>"; };
+		486BCFC929A9A137004B555A /* VideoProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoProcessor.swift; sourceTree = "<group>"; };
+		486BCFCB29A9A137004B555A /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
+		486BCFCF29A9A137004B555A /* AspectRatioPresets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AspectRatioPresets.swift; sourceTree = "<group>"; };
+		486BCFD129A9A137004B555A /* BeautyFilterManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeautyFilterManager.swift; sourceTree = "<group>"; };
+		486BCFD329A9A137004B555A /* WatermarkRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatermarkRenderer.swift; sourceTree = "<group>"; };
+		486BCFD529A9A137004B555A /* PresetManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetManager.swift; sourceTree = "<group>"; };
+		486BCFD729A9A137004B555A /* VideoStorageManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoStorageManager.swift; sourceTree = "<group>"; };
+		486BCFD929A9A137004B555A /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
+		486BCFDB29A9A137004B555A /* VideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerView.swift; sourceTree = "<group>"; };
+		486BCFDD29A9A137004B555A /* VideoCompositor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCompositor.swift; sourceTree = "<group>"; };
+		486BCFE029A9A137004B555A /* PurchaseManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PurchaseManager.swift; sourceTree = "<group>"; };
+		486BCFE229A9A137004B555A /* PaywallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallView.swift; sourceTree = "<group>"; };
+		486BCFFF029A9A137004B555A /* en.lproj */ = {isa = PBXFileReference; lastKnownFileType = folder; path = en.lproj; sourceTree = "<group>"; };
+		486BCFFF129A9A137004B555A /* zh-Hans.lproj */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "zh-Hans.lproj"; sourceTree = "<group>"; };
+		EBBF29992FB730C000793AD3 /* Products.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; name = Products.storekit; path = DualMirrorRecorder/Products.storekit; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		486BCFA529A9A137004B555A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		486BCFA129A9A137004B555A = {
+			isa = PBXGroup;
+			children = (
+				EBBF29992FB730C000793AD3 /* Products.storekit */,
+				486BCFA329A9A137004B555A /* DualMirrorRecorder */,
+				486BCFA229A9A137004B555A /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		486BCFA229A9A137004B555A /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				486BCFBD29A9A137004B555A /* DualMirrorRecorder.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		486BCFA329A9A137004B555A /* DualMirrorRecorder */ = {
+			isa = PBXGroup;
+			children = (
+				486BCFAF29A9A137004B555A /* CameraManager.swift */,
+				486BCFB129A9A137004B555A /* ContentView.swift */,
+				486BCFB329A9A137004B555A /* DualShotRecorderApp.swift */,
+				486BCFC529A9A137004B555A /* DualCameraPreviewView.swift */,
+				486BCFC729A9A137004B555A /* RecordingSettingsView.swift */,
+				486BCFC929A9A137004B555A /* VideoProcessor.swift */,
+				486BCFCB29A9A137004B555A /* Localization.swift */,
+				486BCFCF29A9A137004B555A /* AspectRatioPresets.swift */,
+				486BCFD129A9A137004B555A /* BeautyFilterManager.swift */,
+				486BCFD329A9A137004B555A /* WatermarkRenderer.swift */,
+				486BCFD529A9A137004B555A /* PresetManager.swift */,
+				486BCFD729A9A137004B555A /* VideoStorageManager.swift */,
+				486BCFD929A9A137004B555A /* GalleryView.swift */,
+				486BCFDB29A9A137004B555A /* VideoPlayerView.swift */,
+				486BCFDD29A9A137004B555A /* VideoCompositor.swift */,
+				486BCFE029A9A137004B555A /* PurchaseManager.swift */,
+				486BCFE229A9A137004B555A /* PaywallView.swift */,
+				486BCFFF029A9A137004B555A /* en.lproj */,
+				486BCFFF129A9A137004B555A /* zh-Hans.lproj */,
+				486BCFB529A9A137004B555A /* Assets.xcassets */,
+				486BCFB729A9A137004B555A /* Preview Assets.xcassets */,
+				486BCFB929A9A137004B555A /* Info.plist */,
+			);
+			path = DualMirrorRecorder;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		486BCFA429A9A137004B555A /* DualMirrorRecorder */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 486BCFC229A9A137004B555A /* Build configuration list for PBXNativeTarget "DualMirrorRecorder" */;
+			buildPhases = (
+				486BCFA529A9A137004B555A /* Frameworks */,
+				486BCFA629A9A137004B555A /* Sources */,
+				486BCFA729A9A137004B555A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DualMirrorRecorder;
+			productName = DualMirrorRecorder;
+			productReference = 486BCFBD29A9A137004B555A /* DualMirrorRecorder.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		486BCFA029A9A137004B555A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					486BCFA429A9A137004B555A = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = 486BCFBF29A9A137004B555A /* Build configuration list for PBXProject "DualMirrorRecorder" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				English,
+				"zh-Hans",
+			);
+			mainGroup = 486BCFA129A9A137004B555A;
+			productRefGroup = 486BCFA229A9A137004B555A /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				486BCFA429A9A137004B555A /* DualMirrorRecorder */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		486BCFA729A9A137004B555A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				486BCFB629A9A137004B555A /* Assets.xcassets in Resources */,
+				486BCFB829A9A137004B555A /* Preview Assets.xcassets in Resources */,
+				486BCFFB029A9A137004B555A /* en.lproj in Resources */,
+				486BCFFB129A9A137004B555A /* zh-Hans.lproj in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		486BCFA629A9A137004B555A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				486BCFB029A9A137004B555A /* CameraManager.swift in Sources */,
+				486BCFB229A9A137004B555A /* ContentView.swift in Sources */,
+				486BCFB429A9A137004B555A /* DualShotRecorderApp.swift in Sources */,
+				486BCFC629A9A137004B555A /* DualCameraPreviewView.swift in Sources */,
+				486BCFC829A9A137004B555A /* RecordingSettingsView.swift in Sources */,
+				486BCFCA29A9A137004B555A /* VideoProcessor.swift in Sources */,
+				486BCFCC29A9A137004B555A /* Localization.swift in Sources */,
+				486BCFD029A9A137004B555A /* AspectRatioPresets.swift in Sources */,
+				486BCFD229A9A137004B555A /* BeautyFilterManager.swift in Sources */,
+				486BCFD429A9A137004B555A /* WatermarkRenderer.swift in Sources */,
+				486BCFD629A9A137004B555A /* PresetManager.swift in Sources */,
+				486BCFD829A9A137004B555A /* VideoStorageManager.swift in Sources */,
+				486BCFDA29A9A137004B555A /* GalleryView.swift in Sources */,
+				486BCFDC29A9A137004B555A /* VideoPlayerView.swift in Sources */,
+				486BCFDE29A9A137004B555A /* VideoCompositor.swift in Sources */,
+				486BCFE129A9A137004B555A /* PurchaseManager.swift in Sources */,
+				486BCFE329A9A137004B555A /* PaywallView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		486BCFC029A9A137004B555A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.miduo.DualMirrorRecorder;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		486BCFC129A9A137004B555A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.miduo.DualMirrorRecorder;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		486BCFC329A9A137004B555A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = GV7394TU2S;
+				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.miduo.DualMirrorRecorder;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		486BCFC429A9A137004B555A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = GV7394TU2S;
+				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.miduo.DualMirrorRecorder;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		486BCFBF29A9A137004B555A /* Build configuration list for PBXProject "DualMirrorRecorder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				486BCFC029A9A137004B555A /* Debug */,
+				486BCFC129A9A137004B555A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		486BCFC229A9A137004B555A /* Build configuration list for PBXNativeTarget "DualMirrorRecorder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				486BCFC329A9A137004B555A /* Debug */,
+				486BCFC429A9A137004B555A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 486BCFA029A9A137004B555A /* Project object */;
+}

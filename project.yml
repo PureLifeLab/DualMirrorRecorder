@@ -1,0 +1,46 @@
+name: DualMirrorRecorder
+options:
+  bundleIdPrefix: com.miduo
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    MARKETING_VERSION: "1.0.3"
+    CURRENT_PROJECT_VERSION: "13"
+    ENABLE_BITCODE: NO
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  DualMirrorRecorder:
+    type: application
+    platform: iOS
+    sources:
+      - path: DualMirrorRecorder
+        excludes:
+          - "*.xcassets/*"
+      - path: DualMirrorRecorder/Assets.xcassets
+      - path: DualMirrorRecorder/en.lproj
+      - path: DualMirrorRecorder/zh-Hans.lproj
+    info:
+      path: DualMirrorRecorder/Info.plist
+      properties:
+        CFBundleLocalizations:
+          - en
+          - zh-Hans
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.miduo.DualMirrorRecorder
+        INFOPLIST_FILE: DualMirrorRecorder/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        DEVELOPMENT_TEAM: ""
+    entitlements:
+      path: DualMirrorRecorder/DualMirrorRecorder.entitlements
+      properties:
+        com.apple.developer.applesignin:
+          - Default

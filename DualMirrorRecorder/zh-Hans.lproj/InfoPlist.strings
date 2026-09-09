@@ -1,0 +1,8 @@
+/* 中文应用名称 */
+CFBundleDisplayName = "双视相机";
+CFBundleName = "双视相机";
+
+/* 权限描述 */
+NSCameraUsageDescription = "需要访问相机以使用前后双摄同步录制功能，同时采集前置和后置摄像头画面。";
+NSMicrophoneUsageDescription = "需要访问麦克风以录制视频中的音频。";
+NSPhotoLibraryAddUsageDescription = "需要将录制的视频保存到相册。";

@@ -1,0 +1,8 @@
+/* English app name */
+CFBundleDisplayName = "DualShot Rec";
+CFBundleName = "DualShot Rec";
+
+/* Permission descriptions */
+NSCameraUsageDescription = "Camera access is required to use the dual-camera synchronous recording feature, capturing both front and back camera feeds simultaneously.";
+NSMicrophoneUsageDescription = "Microphone access is required to record audio with your video.";
+NSPhotoLibraryAddUsageDescription = "Photo library access is required to save recorded videos to your album.";
