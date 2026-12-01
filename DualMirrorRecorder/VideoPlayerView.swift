@@ -10,6 +10,8 @@ struct VideoPlayerView: View {
     @State private var showDeleteConfirm = false
     @State private var showExportSuccess = false
     @State private var showPaywall = false
+    @State private var loadFailed = false
+    @State private var loopObserver: NSObjectProtocol?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -19,6 +21,17 @@ struct VideoPlayerView: View {
                 if let player = player {
                     VideoPlayer(player: player)
                         .edgesIgnoringSafeArea(.horizontal)
+                } else if loadFailed {
+                    Color.black
+                        .overlay(
+                            VStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .font(.title)
+                                    .foregroundColor(.gray)
+                                Text(L10n.videoUnavailable)
+                                    .foregroundColor(.gray)
+                            }
+                        )
                 } else {
                     Color.black
                         .overlay(
@@ -44,7 +57,15 @@ struct VideoPlayerView: View {
                 }
             }
             .onAppear { setupPlayer() }
-            .onDisappear { player?.pause() }
+            .onDisappear {
+                player?.pause()
+                // Remove the loop observer; the token previously wasn't stored,
+                // so every visit leaked one observer that kept a View copy alive.
+                if let loopObserver {
+                    NotificationCenter.default.removeObserver(loopObserver)
+                    self.loopObserver = nil
+                }
+            }
             .alert(L10n.confirmDelete, isPresented: $showDeleteConfirm) {
                 Button(L10n.delete, role: .destructive) {
                     VideoStorageManager.shared.delete(id: video.id)
@@ -159,18 +180,25 @@ struct VideoPlayerView: View {
     // MARK: - Actions
 
     private func setupPlayer() {
-        guard VideoStorageManager.shared.videoExists(video) else { return }
-        player = AVPlayer(url: video.fileURL)
-        player?.play()
+        guard VideoStorageManager.shared.videoExists(video) else {
+            loadFailed = true
+            return
+        }
+        let newPlayer = AVPlayer(url: video.fileURL)
+        player = newPlayer
+        newPlayer.play()
 
-        // Loop playback
-        NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: player?.currentItem,
-            queue: .main
-        ) { _ in
-            player?.seek(to: .zero)
-            player?.play()
+        // Loop playback. Capture the item/player locally (not self) so the
+        // observer callback doesn't retain the SwiftUI View; store the token
+        // so it can be removed in onDisappear.
+        if let item = newPlayer.currentItem {
+            loopObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak newPlayer] _ in
+                newPlayer?.seek(to: .zero) { _ in newPlayer?.play() }
+            }
         }
     }
 
@@ -197,8 +225,31 @@ struct ShareSheet: UIViewControllerRepresentable {
     let activityItems: [Any]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+        // On iPad the activity sheet must be anchored to a popover source,
+        // otherwise presenting it as a sheet crashes with NSInvalidArgumentException.
+        if let popover = controller.popoverPresentationController {
+            let anchoringView = Self.topViewController()?.view
+            popover.sourceView = anchoringView
+            popover.sourceRect = anchoringView?.bounds ?? .zero
+            popover.permittedArrowDirections = .any
+        }
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+
+    /// Find the topmost presented view controller to anchor the iPad popover.
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
 }

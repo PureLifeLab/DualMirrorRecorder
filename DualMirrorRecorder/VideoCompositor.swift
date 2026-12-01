@@ -148,7 +148,7 @@ class VideoCompositor {
             watermarkLayer.fontSize = 16
             watermarkLayer.foregroundColor = UIColor.white.withAlphaComponent(0.4).cgColor
             watermarkLayer.alignmentMode = .right
-            watermarkLayer.contentsScale = UIScreen.main.scale
+            watermarkLayer.contentsScale = 2.0
             let textWidth: CGFloat = 120
             let textHeight: CGFloat = 24
             watermarkLayer.frame = CGRect(

@@ -1,5 +1,5 @@
 import Foundation
-import AVFoundation
+@preconcurrency import AVFoundation
 import UIKit
 import Photos
 import CoreImage
@@ -97,6 +97,16 @@ class CameraManager: NSObject, ObservableObject {
     @Published var watermarkPosition: WatermarkPosition = .bottomRight
     @Published var isProcessing = false
     @Published var processingProgress: Double = 0
+    /// Serial chain for post-recording exports. At most one AVAssetExportSession
+    /// runs at a time to avoid OOM on low-end devices and progress-bar races.
+    private var exportChain: Task<Void, Never>? = nil
+    private var exportProgressBase: Double = 0
+    private var exportProgressWeight: Double = 1
+
+    /// Map a single job's local progress (0...1) into its slice of the global bar.
+    private func reportExportProgress(local: Double) {
+        processingProgress = min(1.0, exportProgressBase + local * exportProgressWeight)
+    }
     @Published var currentAspectRatio: AspectRatioTemplate = .original
     @Published var beautyEnabled = false
     @Published var beautyIntensity: Float = 0.5
@@ -117,6 +127,14 @@ class CameraManager: NSObject, ObservableObject {
         return AVCaptureMultiCamSession.isMultiCamSupported
     }
 
+    /// AVCaptureMovieFileOutput only supports real pause/resume on iOS 18+.
+    /// On iOS 16/17 the underlying output keeps writing while "paused", so the
+    /// UI must not offer a control that silently records unwanted footage.
+    var supportsPauseResume: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
+
     private var multiCamSession: AVCaptureMultiCamSession?
     private var frontCamera: AVCaptureDevice?
     private var backCamera: AVCaptureDevice?
@@ -127,6 +145,7 @@ class CameraManager: NSObject, ObservableObject {
     private var frontPreviewLayer: AVCaptureVideoPreviewLayer?
     private var backPreviewLayer: AVCaptureVideoPreviewLayer?
     private var recordingTimer: Timer?
+    private var countdownTimer: Timer?
     private var audioInput: AVCaptureDeviceInput?
     private let sessionQueue = DispatchQueue(label: "com.miduo.DualMirrorRecorder.sessionQueue")
     private let videoProcessingQueue = DispatchQueue(label: "com.miduo.DualMirrorRecorder.videoProcessing", qos: .userInteractive)
@@ -145,6 +164,8 @@ class CameraManager: NSObject, ObservableObject {
     private var completedRecordingURLs: [URL] = []  // Tracks completed recordings
     private var pendingRecordingCount = 0  // How many recordings are still in progress
     private var startTime: Date?
+    private var pauseStartDate: Date?
+    private var pausedAccumulated: TimeInterval = 0
     private var wasRecordingBeforeBackground = false  // Track recording state before background
 
     // Watermark settings captured at recording start
@@ -155,7 +176,9 @@ class CameraManager: NSObject, ObservableObject {
     private var recordingStartTime: Date?
 
     // Beauty filter - real-time pipeline on physical front camera
-    let beautyFilterManager = BeautyFilterManager()
+    // nonisolated: sampleBuffer delegate runs off MainActor; BeautyFilterManager
+    // is a plain class (not @MainActor), so its reference is safe to share.
+    nonisolated let beautyFilterManager = BeautyFilterManager()
     private var beautyVideoDataOutput: AVCaptureVideoDataOutput?
     private var beautyOverlayLayer: CALayer?
     private var physicalFrontPreviewLayer: AVCaptureVideoPreviewLayer? // Always tracks physical front camera's layer
@@ -188,10 +211,9 @@ class CameraManager: NSObject, ObservableObject {
 
     /// Configure camera to use SDR mode, disabling HDR for correct preview rendering
     /// iPhone 12+ front camera defaults to Smart HDR, which causes dark preview on SDR displays
-    private func configureCameraForSDR(_ device: AVCaptureDevice) throws {
+    nonisolated private func configureCameraForSDR(_ device: AVCaptureDevice) throws {
         // Find a 1080p SDR format (not HDR) for stable preview
         var bestFormat: AVCaptureDevice.Format?
-        var bestDimension: CMVideoDimensions = CMVideoDimensions(width: 0, height: 0)
 
         for format in device.formats {
             let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
@@ -201,7 +223,6 @@ class CameraManager: NSObject, ObservableObject {
             if dims.width == 1920 && dims.height == 1080 {
                 if let range = ranges.first, range.maxFrameRate >= 30 {
                     bestFormat = format
-                    bestDimension = dims
                     break  // 1080p is ideal, stop searching
                 }
             }
@@ -210,7 +231,6 @@ class CameraManager: NSObject, ObservableObject {
             if bestFormat == nil && dims.width >= 1280 {
                 if let range = ranges.first, range.maxFrameRate >= 30 {
                     bestFormat = format
-                    bestDimension = dims
                 }
             }
         }
@@ -560,10 +580,14 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func startCountdown(completion: @escaping () -> Void) {
+        // Guard against double-taps producing multiple concurrent countdowns
+        // that all fire startRecording() and corrupt the recording pipeline.
+        guard !isCountingDown else { return }
+        countdownTimer?.invalidate()
         countdownValue = 3
         isCountingDown = true
 
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             guard let self = self else {
                 timer.invalidate()
                 return
@@ -575,10 +599,18 @@ class CameraManager: NSObject, ObservableObject {
                 if self.countdownValue <= 0 {
                     timer.invalidate()
                     self.isCountingDown = false
+                    self.countdownTimer = nil
                     completion()
                 }
             }
         }
+    }
+
+    func cancelCountdown() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        isCountingDown = false
+        countdownValue = 0
     }
 
     func startRecording() {
@@ -613,6 +645,8 @@ class CameraManager: NSObject, ObservableObject {
         isPaused = false
         recordingDuration = 0
         startTime = Date()
+        pauseStartDate = nil
+        pausedAccumulated = 0
         completedRecordingURLs = []
         pendingRecordingCount = 2
         startRecordingTimer()
@@ -624,6 +658,7 @@ class CameraManager: NSObject, ObservableObject {
             backMovieOutput?.pauseRecording()
         }
         isPaused = true
+        pauseStartDate = Date()
         recordingTimer?.invalidate()
     }
 
@@ -631,6 +666,10 @@ class CameraManager: NSObject, ObservableObject {
         if #available(iOS 18.0, *) {
             frontMovieOutput?.resumeRecording()
             backMovieOutput?.resumeRecording()
+        }
+        if let pauseStart = pauseStartDate {
+            pausedAccumulated += Date().timeIntervalSince(pauseStart)
+            pauseStartDate = nil
         }
         isPaused = false
         startRecordingTimer()
@@ -649,8 +688,12 @@ class CameraManager: NSObject, ObservableObject {
         recordingTimer?.invalidate()
         recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self = self else { return }
-                self.recordingDuration += 1
+                guard let self = self, let start = self.startTime else { return }
+                // Derive elapsed from wall clock rather than counting ticks —
+                // the 1s timer is throttled in background, so counting ticks
+                // drifts from the actual recorded media duration.
+                let elapsed = Int(Date().timeIntervalSince(start) - self.pausedAccumulated)
+                self.recordingDuration = max(0, elapsed)
 
                 // Free version: 60 second limit
                 if !PurchaseManager.shared.isPro {
@@ -688,9 +731,11 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func syncBeautySettings() {
-        beautyFilterManager.beautyEnabled = beautyEnabled
-        beautyFilterManager.beautyIntensity = beautyIntensity
-        beautyFilterManager.filterEnabled = naturalFilterEnabled
+        beautyFilterManager.updateSettings(
+            beautyEnabled: beautyEnabled,
+            beautyIntensity: beautyIntensity,
+            filterEnabled: naturalFilterEnabled
+        )
         // Toggle between hardware preview layer and beauty overlay based on settings
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -782,7 +827,7 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private static func applyCameraSettings(_ settings: RecordingSettings, to device: AVCaptureDevice?) {
+    nonisolated private static func applyCameraSettings(_ settings: RecordingSettings, to device: AVCaptureDevice?) {
         guard let device = device else { return }
 
         do {
@@ -870,13 +915,13 @@ class CameraManager: NSObject, ObservableObject {
     /// Zoom the main (back) camera by a given factor relative to last zoom
     func zoom(factor: CGFloat) {
         guard let device = physicalBackCamera ?? frontCamera else { return }
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
+        let currentZoom = lastZoomFactor
+        sessionQueue.async {
             do {
                 try device.lockForConfiguration()
                 let minZoom: CGFloat = 1.0
                 let maxZoom: CGFloat = min(device.activeFormat.videoMaxZoomFactor, 10.0)
-                let newFactor = max(minZoom, min(self.lastZoomFactor * factor, maxZoom))
+                let newFactor = max(minZoom, min(currentZoom * factor, maxZoom))
                 device.videoZoomFactor = newFactor
                 device.unlockForConfiguration()
             } catch {
@@ -893,6 +938,7 @@ class CameraManager: NSObject, ObservableObject {
 
     func cleanUp() {
         stopRecordingTimer()
+        cancelCountdown()
 
         // Remove notification observers
         NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
@@ -965,17 +1011,32 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
     nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
         if let error = error {
             print("Recording error: \(error)")
-            return
         }
 
         Task { @MainActor in
-            self.completedRecordingURLs.append(outputFileURL)
+            // Always decrement, even on error — otherwise pendingRecordingCount
+            // never reaches zero and the video is silently lost forever.
+            if error == nil {
+                self.completedRecordingURLs.append(outputFileURL)
+            }
             self.pendingRecordingCount -= 1
 
-            // Wait for both recordings to complete
             if self.pendingRecordingCount <= 0 {
+                if error != nil {
+                    self.cameraError = "录制失败: \(error!.localizedDescription)"
+                }
                 self.handleAllRecordingsCompleted()
             }
+        }
+    }
+
+    /// Append an export operation to the serial chain. Only one heavy
+    /// AVAssetExportSession runs at a time (OOM safety + no progress races).
+    private func enqueueExport(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = exportChain
+        exportChain = Task {
+            await previous?.value
+            await operation()
         }
     }
 
@@ -989,10 +1050,12 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         let frontURL = urls.first { $0.lastPathComponent.hasPrefix("front_") }
         let backURL = urls.first { $0.lastPathComponent.hasPrefix("back_") }
 
-        // Save individual videos based on settings
+        // Count how many heavy exports will run so progress can be split evenly.
+        var jobs: [() async -> Void] = []
+
         if currentSettings.saveFrontVideo, let url = frontURL {
             if currentSettings.enableDualAspectRatio {
-                processAndSave(url: url)
+                jobs.append { [weak self] in await self?.processAndSaveAsync(url: url) }
             } else {
                 saveToAlbum(url: url)
             }
@@ -1000,15 +1063,41 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
 
         if currentSettings.saveBackVideo, let url = backURL {
             if currentSettings.enableDualAspectRatio {
-                processAndSave(url: url)
+                jobs.append { [weak self] in await self?.processAndSaveAsync(url: url) }
             } else {
                 saveToAlbum(url: url)
             }
         }
 
-        // Generate composite video if enabled
         if currentSettings.saveCompositeVideo, let fURL = frontURL, let bURL = backURL {
-            generateCompositeVideo(frontURL: fURL, backURL: bURL, layout: layout)
+            jobs.append { [weak self] in await self?.generateCompositeVideoAsync(frontURL: fURL, backURL: bURL, layout: layout) }
+        }
+
+        let total = Double(jobs.count)
+        for (index, job) in jobs.enumerated() {
+            let base = Double(index) / total
+            let weight = 1.0 / total
+            enqueueExport {
+                self.exportProgressBase = base
+                self.exportProgressWeight = weight
+                await job()
+                self.processingProgress = min(1.0, base + weight)
+            }
+            // Mark processing active as soon as the first job is queued.
+            if index == 0 {
+                isProcessing = true
+                processingProgress = 0
+            }
+        }
+
+        if jobs.isEmpty {
+            isProcessing = false
+        } else {
+            // Final job in the chain marks the whole export batch done.
+            enqueueExport {
+                self.processingProgress = 1.0
+                self.isProcessing = false
+            }
         }
 
         // Clean up files that user doesn't want saved
@@ -1021,10 +1110,7 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
     }
 
     /// Generate composite video from front + back recordings
-    private func generateCompositeVideo(frontURL: URL, backURL: URL, layout: RecordingLayout) {
-        isProcessing = true
-        processingProgress = 0
-
+    private func generateCompositeVideoAsync(frontURL: URL, backURL: URL, layout: RecordingLayout) async {
         let compositorLayout: VideoCompositor.CompositeLayout
         switch layout {
         case .pictureInPicture:
@@ -1035,65 +1121,49 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
             compositorLayout = .splitVertical
         }
 
-        // Output size based on resolution setting
         let outputSize = compositeOutputSize()
 
-        // The "front_" file always records from the camera displayed in main view,
-        // and "back_" file always records from the PiP view camera.
-        // This is because swapCameraPositions() swaps both display layers AND recording outputs together.
-        let mainURL = frontURL
-        let pipURL = backURL
+        do {
+            let compositor = VideoCompositor()
+            let compositeURL = try await compositor.compose(
+                frontURL: frontURL,   // "front" role = main/full-screen
+                backURL: backURL,     // "back" role = overlay/PiP
+                layout: compositorLayout,
+                outputSize: outputSize,
+                progressHandler: { progress in
+                    Task { @MainActor in
+                        self.reportExportProgress(local: progress * 0.8)  // 80% for composition
+                    }
+                }
+            )
 
-        Task {
-            do {
-                let compositor = VideoCompositor()
-                let compositeURL = try await compositor.compose(
-                    frontURL: mainURL,   // "front" role = main/full-screen
-                    backURL: pipURL,     // "back" role = overlay/PiP
-                    layout: compositorLayout,
-                    outputSize: outputSize,
+            // Apply watermark if enabled
+            let finalURL: URL
+            if self.recordingShowWatermark {
+                finalURL = try await self.applyWatermarkToVideo(
+                    inputURL: compositeURL,
                     progressHandler: { progress in
                         Task { @MainActor in
-                            self.processingProgress = progress * 0.8  // 80% for composition
+                            self.reportExportProgress(local: 0.8 + progress * 0.2)  // 20% for watermark
                         }
                     }
                 )
-
-                // Apply watermark if enabled
-                let finalURL: URL
-                if self.recordingShowWatermark {
-                    finalURL = try await self.applyWatermarkToVideo(
-                        inputURL: compositeURL,
-                        progressHandler: { progress in
-                            Task { @MainActor in
-                                self.processingProgress = 0.8 + progress * 0.2  // 20% for watermark
-                            }
-                        }
-                    )
-                    // Clean up composite without watermark
-                    try? FileManager.default.removeItem(at: compositeURL)
-                } else {
-                    finalURL = compositeURL
-                }
-
-                await MainActor.run {
-                    self.saveToAlbum(url: finalURL)
-                    self.isProcessing = false
-
-                    // Clean up source files if user doesn't want them individually
-                    if !self.settings.saveFrontVideo {
-                        try? FileManager.default.removeItem(at: frontURL)
-                    }
-                    if !self.settings.saveBackVideo {
-                        try? FileManager.default.removeItem(at: backURL)
-                    }
-                }
-            } catch {
-                print("Composite generation error: \(error)")
-                await MainActor.run {
-                    self.isProcessing = false
-                }
+                try? FileManager.default.removeItem(at: compositeURL)
+            } else {
+                finalURL = compositeURL
             }
+
+            self.saveToAlbum(url: finalURL)
+
+            // Clean up source files if user doesn't want them individually
+            if !self.settings.saveFrontVideo {
+                try? FileManager.default.removeItem(at: frontURL)
+            }
+            if !self.settings.saveBackVideo {
+                try? FileManager.default.removeItem(at: backURL)
+            }
+        } catch {
+            print("Composite generation error: \(error)")
         }
     }
 
@@ -1134,33 +1204,25 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         }
     }
 
-    private func processAndSave(url: URL) {
-        isProcessing = true
-        processingProgress = 0
-
-        Task {
-            do {
-                let processor = VideoProcessor()
-                let results = try await processor.processVideo(
-                    inputURL: url,
-                    progressHandler: { progress in
-                        Task { @MainActor in
-                            self.processingProgress = progress
-                        }
+    private func processAndSaveAsync(url: URL) async {
+        do {
+            let processor = VideoProcessor()
+            let results = try await processor.processVideo(
+                inputURL: url,
+                progressHandler: { progress in
+                    Task { @MainActor in
+                        self.reportExportProgress(local: progress)
                     }
-                )
-
-                for resultURL in results {
-                    saveToAlbum(url: resultURL)
                 }
+            )
 
-                isProcessing = false
-            } catch {
-                print("Processing error: \(error)")
-                isProcessing = false
-                // Fallback: save original
-                saveToAlbum(url: url)
+            for resultURL in results {
+                saveToAlbum(url: resultURL)
             }
+        } catch {
+            print("Processing error: \(error)")
+            // Fallback: save original
+            saveToAlbum(url: url)
         }
     }
 
@@ -1191,7 +1253,8 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         
         // Fast path: no beauty - hardware preview layer handles rendering, skip all processing
-        if !beautyFilterManager.beautyEnabled && !beautyFilterManager.filterEnabled {
+        let settings = beautyFilterManager.currentSettings()
+        if !settings.beautyEnabled && !settings.filterEnabled {
             return
         }
         

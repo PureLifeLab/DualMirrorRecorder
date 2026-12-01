@@ -94,7 +94,17 @@ struct RecordingSettingsView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(presetManager.presets) { preset in
-                        Button(action: { presetManager.apply(preset: preset, to: cameraManager) }) {
+                        Button(action: {
+                            if preset.requiresPro && !purchaseManager.isPro {
+                                showPaywall = true
+                                return
+                            }
+                            presetManager.apply(preset: preset, to: cameraManager)
+                            // Preset writes straight to CameraManager; refresh the
+                            // local snapshot so the toggles reflect it and Done
+                            // does not overwrite the preset with stale local values.
+                            syncFromCameraManager()
+                        }) {
                             Text(preset.displayName)
                                 .font(.caption)
                                 .padding(.horizontal, 12)

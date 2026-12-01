@@ -50,6 +50,13 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: purchaseManager.isPro) { isPro in
+            // A successful purchase must clear the "free trial ended" overlay,
+            // otherwise paying users stay locked out of the camera.
+            if isPro {
+                cameraManager.freeLimitReached = false
+            }
+        }
         .preferredColorScheme(.dark)
     }
 
@@ -266,6 +273,7 @@ struct ContentView: View {
                     if cameraManager.isRecording {
                         // Pause / Resume button (Pro only)
                         Button(action: {
+                            guard cameraManager.supportsPauseResume else { return }
                             if !purchaseManager.isPro {
                                 showPaywall = true
                                 return
@@ -290,6 +298,9 @@ struct ContentView: View {
                             .background(Color.white.opacity(0.2))
                             .clipShape(Capsule())
                         }
+                        .disabled(!cameraManager.supportsPauseResume)
+                        .opacity(cameraManager.supportsPauseResume ? 1 : 0.4)
+                        .help(cameraManager.supportsPauseResume ? "" : "暂停录制需要 iOS 18 或更高版本")
                     }
 
                     // Record / Stop button
@@ -310,12 +321,16 @@ struct ContentView: View {
                             }
                         }
                     }
+                    .disabled(cameraManager.isCountingDown || cameraManager.isProcessing)
+                    .opacity(cameraManager.isCountingDown || cameraManager.isProcessing ? 0.5 : 1)
                 }
 
                 // Layout switch button (分屏) - next to Swap
                 Button(action: {
-                    if !purchaseManager.isPro && cameraManager.currentLayout == .pictureInPicture {
-                        // Free version can only use PiP
+                    // Free version is restricted to PiP. Gate on purchase status,
+                    // not on the current layout — the old condition let a lapsed
+                    // Pro user keep switching between split layouts for free.
+                    if !purchaseManager.isPro {
                         showPaywall = true
                     } else {
                         cameraManager.switchLayout()
@@ -409,8 +424,8 @@ struct ContentView: View {
                 if videoStatus == .authorized {
                     self.cameraManager.isReady = true
                     self.cameraManager.startCameraSession()
-                    // Defer StoreKit setup after camera starts
-                    Task { PurchaseManager.shared.setup() }
+                    // StoreKit setup is idempotent and already runs at app launch
+                    // (PurchaseManager.init -> setup), so no extra call here.
                 }
             }
         }
@@ -428,7 +443,7 @@ struct ContentView: View {
     private func handleRecordButton() {
         if cameraManager.isRecording {
             cameraManager.stopRecording()
-        } else {
+        } else if !cameraManager.isCountingDown && !cameraManager.isProcessing {
             cameraManager.startCountdown {
                 cameraManager.startRecording()
             }

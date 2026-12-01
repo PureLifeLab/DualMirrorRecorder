@@ -24,6 +24,19 @@ struct RecordingPreset: Codable, Identifiable {
     var watermarkPosition: WatermarkPosition
     var isBuiltIn: Bool
     
+    /// Whether applying this preset would activate any Pro-only capability.
+    /// Used to gate preset application behind the paywall.
+    var requiresPro: Bool {
+        if resolution == .r4K || resolution == .r2_7K { return true }
+        if frameRate == .fps60 { return true }
+        if codec == .h265 { return true }
+        if stabilizeVideo || lockExposure || lockFocus || lockWhiteBalance { return true }
+        if enableDualAspectRatio { return true }
+        if showWatermark || !watermarkText.isEmpty { return true }
+        if beautyEnabled || naturalFilterEnabled { return true }
+        return false
+    }
+
     /// Returns the localized display name for built-in presets, or custom name for user presets
     var displayName: String {
         guard isBuiltIn else { return name }

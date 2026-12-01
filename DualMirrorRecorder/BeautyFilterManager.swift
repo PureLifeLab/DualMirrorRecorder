@@ -17,9 +17,46 @@ class BeautyFilterManager {
 
     // MARK: - Properties
 
-    var beautyEnabled: Bool = false
-    var beautyIntensity: Float = 0.5 // 0.0 ~ 1.0
-    var filterEnabled: Bool = false   // Natural color filter
+    /// Thread-safe snapshot of user-facing toggles. The sampleBuffer delegate
+    /// reads these off MainActor while settings are written on MainActor.
+    /// A lock guarantees no torn reads / data races; a single snapshot read
+    /// keeps the three values mutually consistent within one frame.
+    struct Settings {
+        var beautyEnabled: Bool = false
+        var beautyIntensity: Float = 0.5
+        var filterEnabled: Bool = false
+    }
+
+    private let settingsLock = NSLock()
+    private var _settings = Settings()
+    private var _isWarmedUp: Bool = false
+
+    func updateSettings(beautyEnabled: Bool, beautyIntensity: Float, filterEnabled: Bool) {
+        settingsLock.lock()
+        _settings.beautyEnabled = beautyEnabled
+        _settings.beautyIntensity = beautyIntensity
+        _settings.filterEnabled = filterEnabled
+        settingsLock.unlock()
+    }
+
+    func currentSettings() -> Settings {
+        settingsLock.lock()
+        defer { settingsLock.unlock() }
+        return _settings
+    }
+
+    var isWarmedUp: Bool {
+        get {
+            settingsLock.lock()
+            defer { settingsLock.unlock() }
+            return _isWarmedUp
+        }
+        set {
+            settingsLock.lock()
+            _isWarmedUp = newValue
+            settingsLock.unlock()
+        }
+    }
 
     private var ciContext: CIContext?
     private var faceDetector: CIDetector?
@@ -31,7 +68,6 @@ class BeautyFilterManager {
     private var hasFaceFeatures: Bool = false
     private var frameCount: Int = 0
     private var framesWithoutFace: Int = 0
-    private(set) var isWarmedUp: Bool = false
     private var startupFrameCount: Int = 0
 
     // MARK: - Init
@@ -136,17 +172,18 @@ class BeautyFilterManager {
     // MARK: - Process Frame
 
     func processPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer {
-        guard beautyEnabled || filterEnabled else { return pixelBuffer }
+        let settings = currentSettings()
+        guard settings.beautyEnabled || settings.filterEnabled else { return pixelBuffer }
         guard let ciContext = ciContext else { return pixelBuffer }
 
         let inputImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = inputImage.extent
         var result = inputImage
 
-        if beautyEnabled {
-            result = applyVideoBeauty(to: result, intensity: beautyIntensity)
+        if settings.beautyEnabled {
+            result = applyVideoBeauty(to: result, intensity: settings.beautyIntensity)
         }
-        if filterEnabled {
+        if settings.filterEnabled {
             result = applyNaturalFilter(to: result)
         }
 
@@ -156,7 +193,8 @@ class BeautyFilterManager {
     }
 
     func processImage(_ image: CIImage) -> CIImage {
-        guard beautyEnabled || filterEnabled else { return image }
+        let settings = currentSettings()
+        guard settings.beautyEnabled || settings.filterEnabled else { return image }
 
         // 跳过启动前5帧，等待相机曝光基本稳定
         startupFrameCount += 1
@@ -165,12 +203,12 @@ class BeautyFilterManager {
         }
 
         var result = image
-        if beautyEnabled {
+        if settings.beautyEnabled {
             // 前30帧跳过人脸检测，只做调色（避免首次检测卡顿）
             let skipFaceDetection = startupFrameCount < 35
-            result = applyVideoBeauty(to: result, intensity: beautyIntensity, skipFaceDetection: skipFaceDetection)
+            result = applyVideoBeauty(to: result, intensity: settings.beautyIntensity, skipFaceDetection: skipFaceDetection)
         }
-        if filterEnabled {
+        if settings.filterEnabled {
             result = applyNaturalFilter(to: result)
         }
         return result

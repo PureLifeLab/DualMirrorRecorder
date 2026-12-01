@@ -1,33 +1,13 @@
 import Foundation
 import StoreKit
 
-// MARK: - Pro Feature Enum
-
-enum ProFeature {
-    case splitScreenLayout      // 分屏布局
-    case resolution4K           // 4K/2.7K
-    case fps60                  // 60FPS
-    case codecH265              // H.265
-    case bitrateSelection       // 码率选择
-    case unlimitedDuration      // 无限时长
-    case beauty                 // 美颜
-    case naturalFilter          // 自然滤镜
-    case customWatermark        // 自定义水印
-    case noAppWatermark         // 去除应用水印
-    case dualAspectRatio        // 双画幅输出
-    case proSettings            // 专业设置（防抖/曝光/对焦/白平衡锁定）
-    case customPresets          // 自定义预设
-    case pauseResume            // 暂停恢复
-    case exportShare            // 导出分享
-}
-
 // MARK: - Purchase Manager (StoreKit 2)
 
 @MainActor
 class PurchaseManager: ObservableObject {
     static let shared = PurchaseManager()
 
-    static let productID = "com.miduo.DualMirrorRecorder.pro.lifetime"
+    nonisolated static let productID = "com.miduo.DualMirrorRecorder.pro.lifetime"
 
     @Published var isPro: Bool = false
     @Published var product: Product?
@@ -40,6 +20,7 @@ class PurchaseManager: ObservableObject {
     @Published var paidCurrency: String?
 
     private var transactionListener: Task<Void, Never>?
+    private var didSetup = false
 
     private init() {
         // Check cached state immediately for fast UI
@@ -49,8 +30,10 @@ class PurchaseManager: ObservableObject {
 
     // MARK: - Public API
 
-    /// Call on app launch
+    /// Call on app launch. Safe to call multiple times.
     func setup() {
+        guard !didSetup else { return }
+        didSetup = true
         listenForTransactions()
         Task {
             await loadProduct()
@@ -58,65 +41,57 @@ class PurchaseManager: ObservableObject {
         }
     }
 
-    /// Verify purchase status from App Store receipt
+    /// Verify purchase status from App Store receipt.
+    /// Only `.verified` transactions are trusted — an `.unverified` result means
+    /// signature validation FAILED (tampered receipt / jailbreak hook), not a
+    /// "promo code". Granting Pro from it is both a security hole and a violation
+    /// of App Review Guideline 3.1.1.
+    ///
+    /// This check only ever GRANTS access. It deliberately does not clear a
+    /// previously cached entitlement: `currentEntitlements` can return an empty
+    /// sequence on network/StoreKit failures, and clearing the cache there would
+    /// wrongly downgrade a paying user. Revocation is handled explicitly by the
+    /// transaction listener via `revocationDate`.
     func checkPurchaseStatus() async {
-        var hasPro = false
         for await result in Transaction.currentEntitlements {
-            switch result {
-            case .verified(let transaction):
-                if transaction.productID == Self.productID {
-                    hasPro = true
-                    // Capture actual paid price (reflects promo code discount)
-                    paidPrice = transaction.price
-                    paidCurrency = transaction.currencyCode
-                    break
-                }
-            case .unverified(let transaction, _):
-                // Accept unverified promo code transactions as valid
-                if transaction.productID == Self.productID {
-                    hasPro = true
-                    paidPrice = transaction.price
-                    paidCurrency = transaction.currencyCode
-                    break
-                }
-            }
+            guard case .verified(let transaction) = result,
+                  transaction.productID == Self.productID,
+                  transaction.revocationDate == nil else { continue }
+            grantPro(from: transaction)
+            return
         }
-        isPro = hasPro
-        UserDefaults.standard.set(hasPro, forKey: "isPro")
     }
 
-    /// Refresh purchase status — checks both entitlements and latest transaction
-    /// Call when paywall appears or app returns to foreground
+    /// Refresh purchase status — checks the latest transaction first, then falls
+    /// back to the full entitlement check. Call when the paywall appears or the
+    /// app returns to foreground.
     func refreshPurchaseStatus() async {
-        // First try Transaction.latest for the product (most up-to-date)
-        if let latestResult = await Transaction.latest(for: Self.productID) {
-            switch latestResult {
-            case .verified(let transaction):
-                // Ensure transaction hasn't been revoked/refunded
-                if transaction.revocationDate == nil {
-                    isPro = true
-                    paidPrice = transaction.price
-                    paidCurrency = transaction.currencyCode
-                    UserDefaults.standard.set(true, forKey: "isPro")
-                    return
-                }
-            case .unverified(let transaction, _):
-                // Accept unverified promo code transactions if not revoked
-                if transaction.revocationDate == nil {
-                    isPro = true
-                    paidPrice = transaction.price
-                    paidCurrency = transaction.currencyCode
-                    UserDefaults.standard.set(true, forKey: "isPro")
-                    return
-                }
-            }
+        if let latestResult = await Transaction.latest(for: Self.productID),
+           case .verified(let transaction) = latestResult,
+           transaction.revocationDate == nil {
+            grantPro(from: transaction)
+            return
         }
-        // Fallback to full entitlement check
         await checkPurchaseStatus()
+    }
+
+    private func grantPro(from transaction: Transaction) {
+        isPro = true
+        paidPrice = transaction.price
+        paidCurrency = transaction.currencyCode
+        UserDefaults.standard.set(true, forKey: "isPro")
+    }
+
+    private func revokePro() {
+        isPro = false
+        paidPrice = nil
+        paidCurrency = nil
+        UserDefaults.standard.set(false, forKey: "isPro")
     }
 
     /// Initiate purchase
     func purchase() async {
+        guard !isLoading else { return }
         guard let product = product else {
             purchaseError = "Product not available"
             return
@@ -131,11 +106,10 @@ class PurchaseManager: ObservableObject {
             case .success(let verification):
                 switch verification {
                 case .verified(let transaction):
-                    // Update state BEFORE finishing to avoid losing transaction
-                    isPro = true
-                    UserDefaults.standard.set(true, forKey: "isPro")
+                    // Only a verified transaction grants access. grantPro never
+                    // downgrades, so a later re-verify cannot undo this purchase.
+                    grantPro(from: transaction)
                     await transaction.finish()
-                    // Re-verify from App Store to ensure entitlement is recorded
                     await checkPurchaseStatus()
                 case .unverified(_, let error):
                     purchaseError = "交易验证失败: \(error.localizedDescription)"
@@ -175,12 +149,6 @@ class PurchaseManager: ObservableObject {
         isLoading = false
     }
 
-    // MARK: - Feature Check
-
-    func isFeatureAvailable(_ feature: ProFeature) -> Bool {
-        return isPro
-    }
-
     // MARK: - Private
 
     private func loadProduct(retryCount: Int = 2) async {
@@ -209,37 +177,38 @@ class PurchaseManager: ObservableObject {
     }
 
     private func listenForTransactions() {
-        transactionListener = Task.detached { [weak self] in
+        // Use a detached task so the listener is not bound to the MainActor.
+        // All mutations funnel through the shared instance on the MainActor.
+        transactionListener?.cancel()
+        transactionListener = Task.detached {
             for await result in Transaction.updates {
                 switch result {
                 case .verified(let transaction):
+                    // A refund is also ".verified" — honor revocationDate.
                     if transaction.productID == PurchaseManager.productID {
-                        // IMPORTANT: Update state BEFORE calling finish()
+                        let revoked = transaction.revocationDate != nil
                         await MainActor.run {
-                            PurchaseManager.shared.isPro = true
-                            PurchaseManager.shared.paidPrice = transaction.price
-                            PurchaseManager.shared.paidCurrency = transaction.currencyCode
-                            UserDefaults.standard.set(true, forKey: "isPro")
+                            if revoked {
+                                PurchaseManager.shared.revokePro()
+                            } else {
+                                PurchaseManager.shared.grantPro(from: transaction)
+                            }
                         }
                     }
-                    await transaction.finish()
-                    // Re-verify full entitlements after every transaction update
-                    await PurchaseManager.shared.refreshPurchaseStatus()
+                    // finish() only after state is updated, and only for our product.
+                    if transaction.productID == PurchaseManager.productID {
+                        await transaction.finish()
+                        // Re-verify full entitlements after every relevant update.
+                        await PurchaseManager.shared.refreshPurchaseStatus()
+                    }
                 case .unverified(let transaction, let error):
-                    print("Unverified transaction: \(transaction.productID), error: \(error)")
-                    // Accept unverified promo code transactions
+                    // Never grant access from an unverified transaction.
+                    print("Ignoring unverified transaction: \(transaction.productID), error: \(error)")
                     if transaction.productID == PurchaseManager.productID {
-                        await MainActor.run {
-                            PurchaseManager.shared.isPro = true
-                            PurchaseManager.shared.paidPrice = transaction.price
-                            PurchaseManager.shared.paidCurrency = transaction.currencyCode
-                            UserDefaults.standard.set(true, forKey: "isPro")
-                        }
+                        await transaction.finish()
                     }
-                    await transaction.finish()
                 }
             }
-            _ = self
         }
     }
 }

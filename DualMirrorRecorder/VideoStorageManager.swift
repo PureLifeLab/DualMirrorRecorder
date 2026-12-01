@@ -47,6 +47,9 @@ class VideoStorageManager: ObservableObject {
     @Published var videos: [VideoRecord] = []
 
     private let metadataFileName = "video_records.json"
+    /// In-memory thumbnail cache — cell bodies call getThumbnail repeatedly
+    /// during scrolling, so avoid repeated disk reads and image decoding.
+    private var thumbnailCache: [String: UIImage] = [:]
     static let shared = VideoStorageManager()
 
     init() {
@@ -95,6 +98,7 @@ class VideoStorageManager: ObservableObject {
             try? FileManager.default.removeItem(at: thumbURL)
         }
 
+        thumbnailCache.removeValue(forKey: id)
         videos.removeAll { $0.id == id }
         saveMetadata()
     }
@@ -106,13 +110,16 @@ class VideoStorageManager: ObservableObject {
         }
     }
 
-    /// Get thumbnail image for a video
+    /// Get thumbnail image for a video (cached in memory)
     func getThumbnail(for record: VideoRecord) -> UIImage? {
+        if let cached = thumbnailCache[record.id] { return cached }
         guard let thumbURL = record.thumbnailURL,
-              FileManager.default.fileExists(atPath: thumbURL.path) else {
+              FileManager.default.fileExists(atPath: thumbURL.path),
+              let image = UIImage(contentsOfFile: thumbURL.path) else {
             return nil
         }
-        return UIImage(contentsOfFile: thumbURL.path)
+        thumbnailCache[record.id] = image
+        return image
     }
 
     /// Check if a video file exists

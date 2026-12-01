@@ -80,9 +80,6 @@ enum L10n {
     static var cameraSetupFailed: String { isChinese ? "相机初始化失败" : "Camera setup failed" }
 
     // MARK: - Paywall
-    static var paywallTitle: String { isChinese ? "解锁 Pro" : "Unlock Pro" }
-    static var paywallSubtitle: String { isChinese ? "一次解锁，永久使用全部 Pro 功能" : "One-time unlock, lifetime access to all Pro features" }
-    static var paywallOneTime: String { isChinese ? "一次购买，终身使用" : "One-time purchase, lifetime access" }
     static var paywallUnlock: String { isChinese ? "立即解锁 Pro" : "Unlock Pro Now" }
     static var paywallRestore: String { isChinese ? "恢复购买" : "Restore Purchase" }
 
@@ -98,30 +95,19 @@ enum L10n {
 
     // Price card
     static var priceCardTitle: String { isChinese ? "终身 Pro" : "Lifetime Pro" }
-    static var priceOriginal: String { isChinese ? "原价" : "Regular price" }
-    static var priceSavePrefix: String { isChinese ? "立省" : "Save" }
     static var priceLifetime: String { isChinese ? "一次购买 永久使用" : "One purchase, permanent use" }
     static var priceTrustLine: String { isChinese ? "一次性购买 · 无隐藏费用 · 家庭共享" : "One-time purchase · No hidden fees · Family Sharing" }
     static var trustSecure: String { isChinese ? "安全支付" : "Secure payment" }
     static var trustApple: String { isChinese ? "由 Apple 提供支付保障" : "Payment secured by Apple" }
 
-    // Feature descriptions
-    static var featureDualCamera: String { isChinese ? "前后双摄同步录制" : "Dual-camera simultaneous recording" }
-    static var featureResolution: String { isChinese ? "4K 超清 · 60FPS 流畅录制" : "4K Ultra HD · 60FPS smooth recording" }
-    static var featureBeauty: String { isChinese ? "实时美颜 · 自然滤镜" : "Real-time beauty · Natural filters" }
-    static var featureUnlimitedDuration: String { isChinese ? "无限录制时长" : "Unlimited recording duration" }
-    static var featureWatermark: String { isChinese ? "自定义水印 · 自由摆放" : "Custom watermark · Flexible placement" }
-    static var featureProSettings: String { isChinese ? "专业控制 · 防抖/曝光/对焦/白平衡" : "Pro controls · Stabilization/Exposure/Focus/WB" }
-
-    // Pro lock hints
-    static var proRequired: String { isChinese ? "Pro 功能" : "Pro Feature" }
-    static var upgradeToUnlock: String { isChinese ? "升级解锁" : "Upgrade to unlock" }
+    // Time limit
     static var freeVersionLimit: String { isChinese ? "免费版限制60秒" : "Free version limited to 60s" }
     static var recordingTimeUp: String { isChinese ? "免费版录制时间已到" : "Free recording time limit reached" }
+    static var videoUnavailable: String { isChinese ? "视频文件不存在或已被删除" : "Video file is missing or was deleted" }
     static var secondsRemaining: String { isChinese ? "秒" : "s" }
     
     // Free trial ended overlay
-    static var freeTrialEndedTitle: String { isChinese ? "免费体验已结束" : "Free Trial Ended" }
+    static var freeTrialEndedTitle: String { isChinese ? "免费体验时长已用完" : "Free Recording Limit Reached" }
     static var freeTrialEndedSubtitle: String { isChinese ? "你已体验了双摄录制的强大功能，解锁 Pro 享受全部功能" : "You've experienced the power of dual-camera recording. Unlock Pro for the full experience." }
     static var unlockProNow: String { isChinese ? "立即解锁 Pro" : "Unlock Pro Now" }
     static var continueFree: String { isChinese ? "继续使用免费版" : "Continue with Free" }

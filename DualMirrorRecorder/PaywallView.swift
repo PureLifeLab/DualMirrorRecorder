@@ -52,14 +52,13 @@ struct PaywallView: View {
 
     private var promoBannerSection: some View {
         Group {
-            if let product = purchaseManager.product {
-                let badge = priceBadge(for: product.price, currency: product.priceFormatStyle.currencyCode)
+            if purchaseManager.product != nil {
                 VStack(spacing: 4) {
-                    Text(badge.bannerTitle)
+                    Text(PriceBadge.bannerTitle)
                         .font(.headline)
                         .fontWeight(.bold)
                         .foregroundColor(.white)
-                    Text(badge.bannerSubtitle)
+                    Text(PriceBadge.bannerSubtitle)
                         .font(.subheadline)
                         .foregroundColor(.white.opacity(0.85))
                 }
@@ -68,7 +67,7 @@ struct PaywallView: View {
                 .padding(.horizontal, 16)
                 .background(
                     RoundedRectangle(cornerRadius: 12)
-                        .fill(LinearGradient(colors: badge.colors, startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: PriceBadge.colors, startPoint: .leading, endPoint: .trailing))
                 )
             }
         }
@@ -119,53 +118,17 @@ struct PaywallView: View {
                 .foregroundColor(.white)
 
             if let product = purchaseManager.product {
-                let currency = product.priceFormatStyle.currencyCode
-                let badge = priceBadge(for: product.price, currency: currency)
-
-                // Strikethrough original price (only when discounted)
-                if let refPrice = Self.referencePrices[currency],
-                   product.price < Decimal(refPrice) {
-                    HStack(spacing: 6) {
-                        Text(L10n.priceOriginal)
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                        Text(formatPrice(Decimal(refPrice), currency: currency))
-                            .font(.subheadline)
-                            .foregroundColor(.gray)
-                            .strikethrough(true, color: .gray)
-                    }
-                }
-
-                // Current price (from StoreKit)
+                // Price comes straight from StoreKit. No strikethrough "original
+                // price" or "save X%" badge: those were derived from hardcoded
+                // fake reference prices and could misrepresent the real offer
+                // (App Review Guideline 2.3.1 / 3.1.1).
                 Text(product.displayPrice)
                     .font(.system(size: 42, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
 
-                // Savings badge (only when discounted)
-                if let refPrice = Self.referencePrices[currency],
-                   product.price < Decimal(refPrice) {
-                    let savings = Int((1.0 - Double(truncating: product.price as NSNumber) / refPrice) * 100)
-                    HStack(spacing: 8) {
-                        Text("\(L10n.priceSavePrefix) \(savings)%")
-                            .font(.caption).bold()
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(LinearGradient(colors: badge.colors, startPoint: .leading, endPoint: .trailing))
-                            )
-                        Text("·")
-                            .foregroundColor(.gray)
-                        Text(L10n.priceLifetime)
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                    }
-                } else {
-                    Text(L10n.priceLifetime)
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                }
+                Text(L10n.priceLifetime)
+                    .font(.caption)
+                    .foregroundColor(.gray)
             } else {
                 Text("--")
                     .font(.system(size: 42, weight: .bold))
@@ -266,67 +229,18 @@ struct PaywallView: View {
 
     // MARK: - Price Badge
 
+    /// Neutral, evergreen banner — no hardcoded "original price", exchange rates
+    /// or fake discounts. The displayed price always comes from StoreKit.
     private enum PriceBadge {
-        case launchSale, activity, premium
-
-        var bannerTitle: String {
-            let zh = L10n.isChinese
-            switch self {
-            case .launchSale: return zh ? "🔥 首发特惠" : "🔥 Launch Special"
-            case .activity:   return zh ? "⏰ 限时优惠" : "⏰ Limited Offer"
-            case .premium:    return zh ? "✨ Pro 终身升级" : "✨ Pro Lifetime Upgrade"
-            }
+        static var bannerTitle: String {
+            L10n.isChinese ? "✨ Pro 终身升级" : "✨ Pro Lifetime Upgrade"
         }
 
-        var bannerSubtitle: String {
-            let zh = L10n.isChinese
-            switch self {
-            case .launchSale: return zh ? "Pro 终身升级 限时优惠中" : "Pro Lifetime Upgrade — Special Price"
-            case .activity:   return zh ? "Pro 终身升级 专属折扣" : "Pro Lifetime Upgrade — Exclusive Discount"
-            case .premium:    return zh ? "一次购买，永久使用全部功能" : "One purchase, permanent access to all features"
-            }
+        static var bannerSubtitle: String {
+            L10n.isChinese ? "一次购买，永久使用全部功能" : "One purchase, permanent access to all features"
         }
 
-        var colors: [Color] {
-            switch self {
-            case .launchSale: return [.orange, .red]
-            case .activity:   return [.orange, .pink]
-            case .premium:    return [.yellow, .orange]
-            }
-        }
-    }
-
-    /// Approximate reference ("regular") prices per currency for $4.99 tier
-    private static let referencePrices: [String: Double] = [
-        "USD": 4.99, "CNY": 36, "EUR": 4.6, "GBP": 3.99,
-        "JPY": 750, "KRW": 6700, "TWD": 160, "HKD": 39,
-        "AUD": 7.7, "CAD": 6.9, "INR": 415, "BRL": 25,
-        "MXN": 85, "SGD": 6.8, "CHF": 4.4, "SEK": 53,
-        "NOK": 54, "DKK": 35, "NZD": 8.3, "THB": 180,
-    ]
-
-    /// Exchange rates relative to USD (for tier detection)
-    private static let fxRates: [String: Double] = [
-        "USD": 1.0, "CNY": 7.2, "EUR": 0.92, "GBP": 0.79,
-        "JPY": 150, "KRW": 1350, "TWD": 32, "HKD": 7.8,
-        "AUD": 1.53, "CAD": 1.37, "INR": 83, "BRL": 5.0,
-        "MXN": 17, "SGD": 1.35, "CHF": 0.88, "SEK": 10.5,
-        "NOK": 10.8, "DKK": 6.9, "NZD": 1.65, "THB": 36,
-    ]
-
-    private func priceBadge(for price: Decimal, currency: String) -> PriceBadge {
-        let rate = Self.fxRates[currency] ?? 1.0
-        let usdEquivalent = Double(truncating: price as NSNumber) / rate
-        if usdEquivalent < 2.0 { return .launchSale }
-        if usdEquivalent <= 3.0 { return .activity }
-        return .premium
-    }
-
-    private func formatPrice(_ price: Decimal, currency: String) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencyCode = currency
-        return formatter.string(from: price as NSDecimalNumber) ?? "\(price)"
+        static var colors: [Color] { [.yellow, .orange] }
     }
 
     // MARK: - Success Overlay

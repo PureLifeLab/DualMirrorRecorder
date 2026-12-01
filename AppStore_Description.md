@@ -20,7 +20,7 @@
 - **画中画自由拖拽**：窗口位置随意拖动，双击快速切换角落
 
 **Pro 永久解锁（一次性购买）：**
-- 无限录制时长（免费版限 15 秒体验）
+- 无限录制时长（免费版限 60 秒体验）
 - 全部分屏布局 unrestricted 使用
 - 4K / 2.7K 分辨率 + 60FPS + H.265 编码
 - 暂停/恢复录制功能
@@ -55,7 +55,7 @@ DualShot Rec is a professional dual-camera recording tool built for content crea
 - **Draggable PiP**: Freely move the picture-in-picture window, double-tap to snap to corners
 
 **Pro Unlock (One-Time Purchase):**
-- Unlimited recording duration (free version limited to 15s)
+- Unlimited recording duration (free version limited to 60s)
 - All layouts unrestricted
 - 4K / 2.7K resolution + 60FPS + H.265 codec
 - Pause & resume recording
