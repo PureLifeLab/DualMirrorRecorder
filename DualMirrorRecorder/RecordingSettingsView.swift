@@ -13,6 +13,14 @@ struct RecordingSettingsView: View {
     @State private var localBeautyEnabled: Bool = false
     @State private var localBeautyIntensity: Float = 0.5
     @State private var localNaturalFilterEnabled: Bool = false
+    @State private var localFilterStyleID: String = FilterStyle.original.rawValue
+    @State private var localEyeBrighten: Bool = false
+    @State private var localLipTint: Bool = false
+    @State private var localTeethWhiten: Bool = false
+    @State private var localRetouchIntensity: Float = 0.5
+    @State private var localBackgroundMode: BeautyFilterManager.BackgroundMode = .off
+    @State private var localCaptionsEnabled: Bool = false
+    @State private var localCaptionLanguage: CaptionLanguage = .auto
     @State private var localShowWatermark: Bool = false
     @State private var localWatermarkText: String = ""
     @State private var localShowTimeWatermark: Bool = false
@@ -67,6 +75,14 @@ struct RecordingSettingsView: View {
         localBeautyEnabled = cameraManager.beautyEnabled
         localBeautyIntensity = cameraManager.beautyIntensity
         localNaturalFilterEnabled = cameraManager.naturalFilterEnabled
+        localFilterStyleID = cameraManager.filterStyleID
+        localEyeBrighten = cameraManager.eyeBrightenEnabled
+        localLipTint = cameraManager.lipTintEnabled
+        localTeethWhiten = cameraManager.teethWhitenEnabled
+        localRetouchIntensity = cameraManager.retouchIntensity
+        localBackgroundMode = cameraManager.backgroundMode
+        localCaptionsEnabled = cameraManager.captionsEnabled
+        localCaptionLanguage = cameraManager.captionLanguage
         localShowWatermark = cameraManager.showWatermark
         localWatermarkText = cameraManager.watermarkText
         localShowTimeWatermark = cameraManager.showTimeWatermark
@@ -78,6 +94,14 @@ struct RecordingSettingsView: View {
         cameraManager.beautyEnabled = localBeautyEnabled
         cameraManager.beautyIntensity = localBeautyIntensity
         cameraManager.naturalFilterEnabled = localNaturalFilterEnabled
+        cameraManager.filterStyleID = localFilterStyleID
+        cameraManager.eyeBrightenEnabled = localEyeBrighten
+        cameraManager.lipTintEnabled = localLipTint
+        cameraManager.teethWhitenEnabled = localTeethWhiten
+        cameraManager.retouchIntensity = localRetouchIntensity
+        cameraManager.backgroundMode = localBackgroundMode
+        cameraManager.captionsEnabled = localCaptionsEnabled
+        cameraManager.captionLanguage = localCaptionLanguage
         cameraManager.showWatermark = localShowWatermark
         cameraManager.watermarkText = localWatermarkText
         cameraManager.showTimeWatermark = localShowTimeWatermark
@@ -153,6 +177,7 @@ struct RecordingSettingsView: View {
     
     private var beautySection: some View {
         Section {
+            // 美颜磨皮
             HStack {
                 Toggle(L10n.beautySmoothing, isOn: Binding(
                     get: { localBeautyEnabled },
@@ -170,7 +195,7 @@ struct RecordingSettingsView: View {
                         .font(.caption)
                 }
             }
-    
+
             if localBeautyEnabled && purchaseManager.isPro {
                 HStack {
                     Text(L10n.intensity)
@@ -181,15 +206,94 @@ struct RecordingSettingsView: View {
                         .frame(width: 40)
                 }
             }
-    
+
+            // 滤镜风格库
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(L10n.filterStyles)
+                    Spacer()
+                    if !purchaseManager.isPro {
+                        Image(systemName: "lock.fill")
+                            .foregroundColor(.orange)
+                            .font(.caption)
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(FilterStyle.allCases, id: \.rawValue) { style in
+                            filterChip(style)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+
+            // 局部精修（端侧人脸关键点）
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(L10n.retouchTitle)
+                    Spacer()
+                    if !purchaseManager.isPro {
+                        Image(systemName: "lock.fill")
+                            .foregroundColor(.orange)
+                            .font(.caption)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+                retouchRow(L10n.eyeBrighten, "eye", isOn: $localEyeBrighten)
+                retouchRow(L10n.lipTint, "drop.fill", isOn: $localLipTint)
+                retouchRow(L10n.teethWhiten, "sparkles", isOn: $localTeethWhiten)
+
+                if (localEyeBrighten || localLipTint || localTeethWhiten) && purchaseManager.isPro {
+                    HStack {
+                        Text(L10n.retouchIntensity)
+                        Slider(value: $localRetouchIntensity, in: 0...1, step: 0.1)
+                        Text("\(Int(localRetouchIntensity * 100))%")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .frame(width: 40)
+                    }
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+
+            // 虚拟背景（端侧人像抠像）
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(L10n.backgroundTitle)
+                    Spacer()
+                    if !purchaseManager.isPro {
+                        Image(systemName: "lock.fill")
+                            .foregroundColor(.orange)
+                            .font(.caption)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(BeautyFilterManager.BackgroundMode.allCases, id: \.rawValue) { mode in
+                            backgroundChip(mode)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+
+            // 实时字幕（端侧语音识别，录制后烧入成片）
             HStack {
-                Toggle(L10n.naturalFilter, isOn: Binding(
-                    get: { localNaturalFilterEnabled },
+                Toggle(L10n.captionsTitle, isOn: Binding(
+                    get: { localCaptionsEnabled },
                     set: { newValue in
                         if newValue && !purchaseManager.isPro {
                             showPaywall = true
                         } else {
-                            localNaturalFilterEnabled = newValue
+                            localCaptionsEnabled = newValue
                         }
                     }
                 ))
@@ -199,10 +303,124 @@ struct RecordingSettingsView: View {
                         .font(.caption)
                 }
             }
+
+            if localCaptionsEnabled && purchaseManager.isPro {
+                Picker(L10n.captionsLanguage, selection: $localCaptionLanguage) {
+                    ForEach(CaptionLanguage.allCases, id: \.rawValue) { lang in
+                        Text(lang.displayName).tag(lang)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
         } header: {
             Label(L10n.beauty, systemImage: "sparkles")
         } footer: {
-            Text(L10n.beautyDescription)
+            Text(L10n.beautyDescription + "\n" + L10n.backgroundFooter + "\n" + L10n.captionsDescription)
+        }
+    }
+
+    // MARK: - Background helper
+
+    private func backgroundChip(_ mode: BeautyFilterManager.BackgroundMode) -> some View {
+        let isSelected = localBackgroundMode == mode
+        let isLocked = mode != .off && !purchaseManager.isPro
+        return Button(action: {
+            if isLocked {
+                showPaywall = true
+                return
+            }
+            localBackgroundMode = mode
+        }) {
+            VStack(spacing: 4) {
+                Image(systemName: mode.symbolName)
+                    .font(.system(size: 18))
+                    .frame(width: 44, height: 40)
+                Text(mode.displayName)
+                    .font(.caption2)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(isSelected ? Color.blue.opacity(0.25) : Color.white.opacity(0.06))
+            .foregroundColor(isSelected ? .blue : .primary)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 1.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(alignment: .topTrailing) {
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9))
+                        .foregroundColor(.orange)
+                        .padding(3)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Beauty helpers
+
+    private func filterChip(_ style: FilterStyle) -> some View {
+        let isSelected = localFilterStyleID == style.rawValue
+        let isLocked = style != .original && !purchaseManager.isPro
+        return Button(action: {
+            if isLocked {
+                showPaywall = true
+                return
+            }
+            localFilterStyleID = style.rawValue
+            // "自然" 仍同步旧的 naturalFilter 开关，保证行为兼容
+            localNaturalFilterEnabled = (style == .natural)
+        }) {
+            VStack(spacing: 4) {
+                Image(systemName: style.symbolName)
+                    .font(.system(size: 18))
+                    .frame(width: 44, height: 40)
+                Text(style.displayName)
+                    .font(.caption2)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(isSelected ? Color.blue.opacity(0.25) : Color.white.opacity(0.06))
+            .foregroundColor(isSelected ? .blue : .primary)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 1.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(alignment: .topTrailing) {
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9))
+                        .foregroundColor(.orange)
+                        .padding(3)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func retouchRow(_ title: String, _ symbol: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Image(systemName: symbol)
+                .foregroundColor(.secondary)
+                .frame(width: 22)
+            Toggle(title, isOn: Binding(
+                get: { isOn.wrappedValue },
+                set: { newValue in
+                    if newValue && !purchaseManager.isPro {
+                        showPaywall = true
+                    } else {
+                        isOn.wrappedValue = newValue
+                    }
+                }
+            ))
+            if !purchaseManager.isPro {
+                Image(systemName: "lock.fill")
+                    .foregroundColor(.orange)
+                    .font(.caption)
+            }
         }
     }
 

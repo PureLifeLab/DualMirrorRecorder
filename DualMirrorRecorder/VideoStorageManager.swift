@@ -58,26 +58,37 @@ class VideoStorageManager: ObservableObject {
 
     // MARK: - Public API
 
-    /// Register a new video after recording
+    /// Register a new video after recording.
+    /// 同步版本保留以兼容旧调用方；耗时操作（时长读取/缩略图生成）已改为异步路径。
     func registerVideo(url: URL) {
+        Task { @MainActor in
+            await registerVideoAsync(url: url)
+        }
+    }
+
+    /// 异步登记成片：不在主线程读取时长或生成缩略图，避免导出结束时卡主线程。
+    @MainActor
+    func registerVideoAsync(url: URL) async {
         let fileName = url.lastPathComponent
 
-        // Get video duration
-        let asset = AVAsset(url: url)
-        let duration = CMTimeGetSeconds(asset.duration)
+        // 异步读取时长，避免废弃同步 API 与主线程阻塞。
+        let asset = AVURLAsset(url: url)
+        let assetDuration = (try? await asset.load(.duration).seconds) ?? 0
+        let duration = (assetDuration.isFinite && assetDuration > 0) ? assetDuration : 0
 
-        // Get file size
         let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
 
-        // Generate thumbnail
         let thumbnailFileName = "thumb_\(UUID().uuidString).jpg"
-        generateThumbnail(for: url, saveTo: thumbnailFileName)
+        let thumbURL = Self.documentsURL.appendingPathComponent(thumbnailFileName)
+        if let jpegData = await Self.generateThumbnailData(for: url) {
+            try? jpegData.write(to: thumbURL, options: .atomic)
+        }
 
         let record = VideoRecord(
             id: UUID().uuidString,
             fileName: fileName,
             createdAt: Date(),
-            duration: duration.isNaN ? 0 : duration,
+            duration: duration,
             fileSize: fileSize,
             thumbnailFileName: thumbnailFileName
         )
@@ -127,10 +138,26 @@ class VideoStorageManager: ObservableObject {
         return FileManager.default.fileExists(atPath: record.fileURL.path)
     }
 
-    /// Clean up records for deleted files
+    /// Clean up records for deleted files，并顺带删除失去记录的孤儿缩略图。
     func cleanUpOrphanedRecords() {
-        videos.removeAll { !videoExists($0) }
-        saveMetadata()
+        let removedIDs = videos.filter { !videoExists($0) }.map { $0.id }
+        if !removedIDs.isEmpty {
+            videos.removeAll { removedIDs.contains($0.id) }
+            for id in removedIDs { thumbnailCache.removeValue(forKey: id) }
+            saveMetadata()
+        }
+
+        // 删除不再被任何记录引用的 thumb_ 缩略图文件（只动 thumb_ 前缀，绝不碰视频文件）。
+        let referenced = Set(videos.compactMap { $0.thumbnailFileName })
+        let fm = FileManager.default
+        let docs = Self.documentsURL
+        if let files = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.hasPrefix("thumb_") {
+                if !referenced.contains(file.lastPathComponent) {
+                    try? fm.removeItem(at: file)
+                }
+            }
+        }
     }
 
     /// Total storage used by recorded videos
@@ -146,32 +173,33 @@ class VideoStorageManager: ObservableObject {
 
     // MARK: - Thumbnail Generation
 
-    private func generateThumbnail(for videoURL: URL, saveTo fileName: String) {
-        let asset = AVAsset(url: videoURL)
-        let imageGenerator = AVAssetImageGenerator(asset: asset)
-        imageGenerator.appliesPreferredTrackTransform = true
-        imageGenerator.maximumSize = CGSize(width: 300, height: 300)
+    private static var documentsURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
 
-        let time = CMTime(seconds: 0.5, preferredTimescale: 600)
-
-        do {
-            let cgImage = try imageGenerator.copyCGImage(at: time, actualTime: nil)
-            let uiImage = UIImage(cgImage: cgImage)
-            if let jpegData = uiImage.jpegData(compressionQuality: 0.7) {
-                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let thumbURL = docs.appendingPathComponent(fileName)
-                try jpegData.write(to: thumbURL)
+    /// 在后台读取首帧并压成 JPEG 数据，避免阻塞主线程。
+    private static func generateThumbnailData(for videoURL: URL) async -> Data? {
+        await Task.detached(priority: .utility) { () -> Data? in
+            let asset = AVURLAsset(url: videoURL)
+            let imageGenerator = AVAssetImageGenerator(asset: asset)
+            imageGenerator.appliesPreferredTrackTransform = true
+            imageGenerator.maximumSize = CGSize(width: 300, height: 300)
+            let time = CMTime(seconds: 0.5, preferredTimescale: 600)
+            do {
+                let cgImage = try imageGenerator.copyCGImage(at: time, actualTime: nil)
+                let uiImage = UIImage(cgImage: cgImage)
+                return uiImage.jpegData(compressionQuality: 0.7)
+            } catch {
+                print("Thumbnail generation failed: \(error)")
+                return nil
             }
-        } catch {
-            print("Thumbnail generation failed: \(error)")
-        }
+        }.value
     }
 
     // MARK: - Persistence
 
     private var metadataURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent(metadataFileName)
+        Self.documentsURL.appendingPathComponent(metadataFileName)
     }
 
     private func loadMetadata() {
@@ -187,7 +215,7 @@ class VideoStorageManager: ObservableObject {
     private func saveMetadata() {
         do {
             let data = try JSONEncoder().encode(videos)
-            try data.write(to: metadataURL)
+            try data.write(to: metadataURL, options: .atomic)
         } catch {
             print("Failed to save video metadata: \(error)")
         }

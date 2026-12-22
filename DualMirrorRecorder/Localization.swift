@@ -65,7 +65,7 @@ enum L10n {
     // Privacy Policy
     static var privacyTitle: String { isChinese ? "隐私政策" : "Privacy Policy" }
     static var privacyLastUpdated: String { isChinese ? "最后更新：2026年5月" : "Last updated: May 2026" }
-    static var privacyIntro: String { isChinese ? "双镜同录 尊重您的隐私。本应用完全离线运行，不会收集、存储或传输任何个人数据。" : "DualMirror Recorder respects your privacy. This app operates entirely offline and does not collect, store, or transmit any personal data." }
+    static var privacyIntro: String { isChinese ? "双视相机 尊重您的隐私。本应用完全离线运行，不会收集、存储或传输任何个人数据。" : "DualView Camera respects your privacy. This app operates entirely offline and does not collect, store, or transmit any personal data." }
     static var privacyCameraTitle: String { isChinese ? "摄像头与麦克风" : "Camera & Microphone" }
     static var privacyCameraDesc: String { isChinese ? "本应用使用您设备的摄像头和麦克风仅用于录制视频。所有录制内容均在您的设备本地处理。" : "The app uses your device's cameras and microphone solely for recording video. All recordings are processed locally on your device." }
     static var privacyLibraryTitle: String { isChinese ? "相册" : "Photo Library" }
@@ -148,7 +148,48 @@ enum L10n {
     static var intensity: String { isChinese ? "强度" : "Intensity" }
     static var naturalFilter: String { isChinese ? "自然滤镜" : "Natural Filter" }
     static var beauty: String { isChinese ? "美颜" : "Beauty" }
-    static var beautyDescription: String { isChinese ? "仅对前置摄像头生效，轻度磨皮与暖色调。" : "Applies to front camera only. Light smoothing with warm tone." }
+    static var beautyDescription: String { isChinese ? "仅对前置摄像头生效，实时端侧处理，不上传任何画面。" : "Applies to front camera only. Real-time, fully on-device — no frames ever leave your phone." }
+
+    // Filter styles (滤镜风格库)
+    static var filterStyles: String { isChinese ? "滤镜风格" : "Filter Style" }
+    static var filterOriginal: String { isChinese ? "原相机" : "Original" }
+    static var filterNatural: String { isChinese ? "自然" : "Natural" }
+    static var filterFresh: String { isChinese ? "清新" : "Fresh" }
+    static var filterCream: String { isChinese ? "奶油肌" : "Cream" }
+    static var filterFilm: String { isChinese ? "胶片" : "Film" }
+    static var filterCoolWhite: String { isChinese ? "冷白皮" : "Cool White" }
+    static var filterSunny: String { isChinese ? "暖阳" : "Sunny" }
+    static var filterMono: String { isChinese ? "高级灰" : "Muted" }
+
+    // Local retouch (局部精修)
+    static var retouchTitle: String { isChinese ? "局部精修" : "Local Retouch" }
+    static var eyeBrighten: String { isChinese ? "亮眼" : "Brighten Eyes" }
+    static var lipTint: String { isChinese ? "唇色" : "Lip Tint" }
+    static var teethWhiten: String { isChinese ? "美牙" : "Whiten Teeth" }
+    static var retouchIntensity: String { isChinese ? "精修强度" : "Retouch Level" }
+    static var retouchFooter: String { isChinese ? "基于端侧人脸关键点，逐项增强，无人脸时自动关闭。" : "Per-item enhancement from on-device face landmarks; auto-disabled when no face is detected." }
+
+    // Virtual background (人像抠像 / 虚拟背景)
+    static var backgroundTitle: String { isChinese ? "虚拟背景" : "Virtual Background" }
+    static var bgOff: String { isChinese ? "原背景" : "Original" }
+    static var bgBlur: String { isChinese ? "背景虚化" : "Blur" }
+    static var bgGreen: String { isChinese ? "绿幕" : "Green" }
+    static var bgStudio: String { isChinese ? "摄影棚" : "Studio" }
+    static var bgNight: String { isChinese ? "夜空" : "Night" }
+    static var backgroundFooter: String { isChinese ? "端侧人像分割，仅前置摄像头生效，画面不上传。" : "On-device person segmentation, front camera only. Nothing leaves your phone." }
+
+    // Real-time captions (实时字幕)
+    static var captionsTitle: String { isChinese ? "实时字幕" : "Live Captions" }
+    static var captionsDescription: String { isChinese ? "录制结束后在手机本地识别语音并生成字幕，烧入成片；不联网，无云端上传。" : "After recording, speech is transcribed on-device and burned into your video. No network, no cloud upload." }
+    static var captionsLanguage: String { isChinese ? "字幕语言" : "Caption Language" }
+    static var captionLangAuto: String { isChinese ? "自动（跟随系统）" : "Auto (system)" }
+    static var captionLangZh: String { isChinese ? "中文" : "Chinese" }
+    static var captionLangEn: String { isChinese ? "英文" : "English" }
+    static var captionsAuthorizing: String { isChinese ? "正在申请语音识别权限…" : "Requesting speech recognition permission…" }
+    static var captionsDenied: String { isChinese ? "未授予语音识别权限，无法生成字幕" : "Speech recognition permission denied; captions unavailable" }
+    static var captionsGenerating: String { isChinese ? "正在生成字幕…" : "Generating captions…" }
+    static var captionsEmpty: String { isChinese ? "未识别到有效语音" : "No speech recognized" }
+    static var captionsNotSupported: String { isChinese ? "该设备不支持端侧语音识别" : "This device does not support on-device transcription" }
 
     // MARK: - Watermark
     static var enableWatermark: String { isChinese ? "启用水印" : "Enable Watermark" }

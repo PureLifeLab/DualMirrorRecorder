@@ -76,6 +76,7 @@ class DualPreviewContainer: UIView {
     }
 
     deinit {
+        stopWatermarkTimer()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -226,10 +227,12 @@ class DualPreviewContainer: UIView {
     }
 
     private func startWatermarkTimer() {
-        stopWatermarkTimer()
-        watermarkTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        if let timer = watermarkTimer, timer.isValid { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateWatermarkTime()
         }
+        watermarkTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopWatermarkTimer() {
@@ -322,9 +325,10 @@ class DualPreviewContainer: UIView {
         let halfHeight = bounds.height / 2
         let spacing: CGFloat = 4  // Increased from 2
 
+        // 与成片布局保持一致：人像在上半，主画面在下半。
         mainPreview.frame = CGRect(
             x: 0,
-            y: spacing / 2,
+            y: halfHeight + spacing / 2,
             width: bounds.width,
             height: halfHeight - spacing / 2
         )
@@ -332,7 +336,7 @@ class DualPreviewContainer: UIView {
 
         pipPreview.frame = CGRect(
             x: 0,
-            y: halfHeight + spacing / 2,
+            y: spacing / 2,
             width: bounds.width,
             height: halfHeight - spacing / 2
         )
@@ -360,6 +364,7 @@ class DualPreviewContainer: UIView {
         switch gesture.state {
         case .changed:
             cameraManager?.zoom(factor: gesture.scale)
+            gesture.scale = 1
         case .ended, .cancelled:
             cameraManager?.zoomEnd()
         default:

@@ -110,7 +110,7 @@ class VideoProcessor {
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            try compositionAudioTrack.insertTimeRange(
+            try? compositionAudioTrack.insertTimeRange(
                 CMTimeRange(start: .zero, duration: duration),
                 of: audioTrack,
                 at: .zero
@@ -161,7 +161,11 @@ class VideoProcessor {
         // Monitor progress
         let progressTask = Task {
             while !Task.isCancelled {
-                try await Task.sleep(nanoseconds: 200_000_000) // 200ms
+                do {
+                    try await Task.sleep(nanoseconds: 200_000_000) // 200ms
+                } catch {
+                    break
+                }
                 let progress = Double(exportSession.progress)
                 progressHandler(progress)
             }
@@ -174,8 +178,10 @@ class VideoProcessor {
         case .completed:
             return outputURL
         case .cancelled:
+            try? FileManager.default.removeItem(at: outputURL)
             throw ProcessingError.cancelled
         default:
+            try? FileManager.default.removeItem(at: outputURL)
             let errorMsg = exportSession.error?.localizedDescription ?? "Unknown error"
             throw ProcessingError.exportFailed(errorMsg)
         }
@@ -218,8 +224,9 @@ class VideoProcessor {
     /// Generate unique output file URL
     private func generateOutputURL(config: AspectRatioConfig) -> URL {
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let timestamp = Int(Date().timeIntervalSince1970)
-        let filename = "dualmirror_\(config.name)_\(timestamp).mp4"
+        let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+        let suffix = UUID().uuidString.prefix(8)
+        let filename = "dualview_\(config.name)_\(timestamp)_\(suffix).mp4"
         return documentsPath.appendingPathComponent(filename)
     }
 }

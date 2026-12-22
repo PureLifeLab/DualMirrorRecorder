@@ -1,0 +1,863 @@
+import Foundation
+@preconcurrency import AVFoundation
+import CoreImage
+import UIKit
+
+/// 单次编码合成器：把「后置主画面 + 前置人像」两路视频，连同美颜 / 滤镜 / 抠像背景、
+/// 字幕烧录、水印，一并烘进一个 AVAssetWriter 会话，一次编码直接产出成片。
+///
+/// 替代原先「先 EffectBaker 烘自拍路 → 再 VideoCompositor 用 AVAssetExportSession 合成
+/// → 可能再叠一层水印」的多次编码，避免同一素材被反复重编码带来的画质损失与耗时。
+///
+/// 采用 AVAssetReader(×2) → CIImage(逐帧合成) → AVAssetWriter 手动管线，
+/// 因为 AVAssetExportSession 无法逐帧施加 CoreImage 效果。音频取自后置主画面轨，直通重编码为 AAC。
+enum CompositeBakerError: Error, LocalizedError {
+    case noVideoTrack
+    case readerFailed(String)
+    case writerFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noVideoTrack:       return "没有可处理的视频轨道"
+        case .readerFailed(let r): return "读取失败: \(r)"
+        case .writerFailed(let r): return "写入失败: \(r)"
+        }
+    }
+}
+
+struct CompositeBaker {
+
+    /// 与预览 / 旧合成器一致的双画面布局。
+    enum Layout {
+        case pictureInPicture   // 主画面铺满，人像为右上角小窗
+        case splitHorizontal    // 左右分屏：主画面左、人像右
+        case splitVertical      // 上下分屏：人像上、主画面下（对齐旧 VideoCompositor）
+    }
+
+    /// 需要一并烘进成片的水印描述。
+    struct Watermark {
+        var text: String
+        var showTime: Bool
+        var position: WatermarkPosition
+        var startTime: Date?
+    }
+
+    typealias ProgressHandler = @Sendable (Double) -> Void
+
+    /// 单次编码产出合成成片。
+    /// - Parameters:
+    ///   - mainURL: 后置主画面（铺满 / 底图，不施美颜）
+    ///   - overlayURL: 前置人像路（施加美颜 / 滤镜 / 抠像，作为小窗或分屏）
+    ///   - layout: 布局
+    ///   - outputSize: 目标分辨率（应已为偶数）
+    ///   - settings: 人像路要烘入的美颜 / 滤镜 / 背景快照
+    ///   - applyEffects: 是否对人像施加成片效果（关闭则直接叠原始人像）
+    ///   - captions: 需要烧录的字幕（可空）
+    ///   - watermark: 需要叠加的水印（可空）
+    ///   - showBranding: 免费用户的右下角 "DualMirror" 角标
+    ///   - outputURL: 输出文件（建议放 Documents，供本地影集引用）
+    static func compose(
+        mainURL: URL,
+        overlayURL: URL,
+        layout: Layout,
+        outputSize: CGSize,
+        settings: BeautyFilterManager.Settings,
+        applyEffects: Bool,
+        captions: [CaptionSegment],
+        watermark: Watermark?,
+        showBranding: Bool,
+        outputURL: URL,
+        progress: @escaping ProgressHandler
+    ) async throws -> URL {
+
+        let mainAsset = AVURLAsset(url: mainURL)
+        let overlayAsset = AVURLAsset(url: overlayURL)
+
+        guard let mainTrack = try await mainAsset.loadTracks(withMediaType: .video).first else {
+            throw CompositeBakerError.noVideoTrack
+        }
+        guard let overlayTrack = try await overlayAsset.loadTracks(withMediaType: .video).first else {
+            throw CompositeBakerError.noVideoTrack
+        }
+
+        let mainTransform = try await mainTrack.load(.preferredTransform)
+        let overlayTransform = try await overlayTrack.load(.preferredTransform)
+        let mainDuration = try await mainAsset.load(.duration)
+        let overlayDuration = try await overlayAsset.load(.duration)
+
+        // 有效时长取两路较短者，避免某路提前耗尽导致悬空帧。
+        let duration = CMTimeMinimum(mainDuration, overlayDuration)
+        let timeRange = CMTimeRange(start: .zero, duration: duration)
+        let totalSeconds = duration.seconds
+
+        // 输出画布（偶数对齐）
+        var outW = max(2, Int(outputSize.width.rounded()))
+        var outH = max(2, Int(outputSize.height.rounded()))
+        outW -= outW % 2
+        outH -= outH % 2
+        let canvas = CGSize(width: outW, height: outH)
+
+        // MARK: Readers
+        let bgra: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        let mainReader = try AVAssetReader(asset: mainAsset)
+        mainReader.timeRange = timeRange
+        let mainOut = AVAssetReaderTrackOutput(track: mainTrack, outputSettings: bgra)
+        mainOut.alwaysCopiesSampleData = false
+        guard mainReader.canAdd(mainOut) else { throw CompositeBakerError.readerFailed("无法添加主画面输出") }
+        mainReader.add(mainOut)
+
+        let overlayReader = try AVAssetReader(asset: overlayAsset)
+        overlayReader.timeRange = timeRange
+        let overlayOut = AVAssetReaderTrackOutput(track: overlayTrack, outputSettings: bgra)
+        // 人像帧可能跨多帧主画面持有（帧率不一致时保持上一帧），须拷贝以保活像素缓冲。
+        overlayOut.alwaysCopiesSampleData = true
+        guard overlayReader.canAdd(overlayOut) else { throw CompositeBakerError.readerFailed("无法添加人像输出") }
+        overlayReader.add(overlayOut)
+
+        // 音频：取后置主画面轨，读为线性 PCM 后重编码为 AAC。
+        let audioTrack = try await mainAsset.loadTracks(withMediaType: .audio).first
+        var audioOut: AVAssetReaderTrackOutput?
+        var audioParams = (sampleRate: 44100.0, channels: 1)
+        if let audioTrack = audioTrack {
+            let fds = try await audioTrack.load(.formatDescriptions)
+            audioParams = audioFormat(from: fds) ?? audioParams
+            let ao = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: audioParams.sampleRate,
+                AVNumberOfChannelsKey: audioParams.channels
+            ])
+            if mainReader.canAdd(ao) {
+                mainReader.add(ao)
+                audioOut = ao
+            }
+        }
+
+        // MARK: Writer
+        try? FileManager.default.removeItem(at: outputURL)
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        let bitrate = estimateBitrate(width: outW, height: outH)
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: outW,
+            AVVideoHeightKey: outH,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoMaxKeyFrameIntervalKey: 60,
+                AVVideoExpectedSourceFrameRateKey: 30
+            ]
+        ]
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = .identity   // 方向已烘进像素
+        guard writer.canAdd(videoInput) else { throw CompositeBakerError.writerFailed("无法添加视频输入") }
+        writer.add(videoInput)
+
+        let pixelAdvisory: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: outW,
+            kCVPixelBufferHeightKey as String: outH,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let pixelAdapter = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: pixelAdvisory
+        )
+
+        var audioInput: AVAssetWriterInput?
+        if audioOut != nil {
+            let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: audioParams.sampleRate,
+                AVNumberOfChannelsKey: audioParams.channels,
+                AVEncoderBitRateKey: 128_000
+            ])
+            ai.expectsMediaDataInRealTime = false
+            if writer.canAdd(ai) {
+                writer.add(ai)
+                audioInput = ai
+            }
+        }
+
+        // 导出专用美颜实例（独立检测态，兼作合成渲染上下文）
+        let beauty = BeautyFilterManager()
+        guard await waitForWarmup(beauty) else {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CompositeBakerError.writerFailed("渲染上下文未就绪")
+        }
+        // 该实例仅在下方单一串行 videoQueue 上访问，用受控容器传递给 @Sendable 回调。
+        let renderer = ExportRendererBox(beauty)
+
+        guard mainReader.startReading() else {
+            let msg = mainReader.error?.localizedDescription ?? "主画面读取器启动失败"
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CompositeBakerError.readerFailed(msg)
+        }
+        guard overlayReader.startReading() else {
+            let msg = overlayReader.error?.localizedDescription ?? "人像读取器启动失败"
+            mainReader.cancelReading()
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CompositeBakerError.readerFailed(msg)
+        }
+        guard writer.startWriting() else {
+            let msg = writer.error?.localizedDescription ?? "未知"
+            mainReader.cancelReading()
+            overlayReader.cancelReading()
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CompositeBakerError.writerFailed(msg)
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let needsProcessing = applyEffects && BeautyFilterManager.needsProcessing(settings)
+        let hasCaptions = !captions.isEmpty
+        let hasWatermark = watermark != nil || showBranding
+        let runState = CompositeRunState()
+        let overallTimeout = max(60.0, min(totalSeconds * 3.0 + 60.0, 1800.0))
+
+        // 采用 requestMediaDataWhenReady 双流（对齐 EffectBaker 成熟写法）：
+        // 视频队列驱动「主画面逐帧 + 人像按时间对齐 + 合成 + 烘字幕/水印」，
+        // 音频队列独立直通重编。两路都完成后 endSession + finishWriting。
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let group = DispatchGroup()
+                let videoQueue = DispatchQueue(label: "compositebaker.video")
+                let audioQueue = DispatchQueue(label: "compositebaker.audio")
+                let finishQueue = DispatchQueue(label: "compositebaker.finish")
+
+                let videoPipeline = CompositeVideoPipeline(
+                    videoInput: videoInput,
+                    mainReader: mainReader,
+                    mainOut: mainOut,
+                    overlayReader: overlayReader,
+                    overlayOut: overlayOut,
+                    pixelAdapter: pixelAdapter,
+                    group: group,
+                    runState: runState,
+                    renderer: renderer,
+                    mainTransform: mainTransform,
+                    overlayTransform: overlayTransform,
+                    duration: duration,
+                    layout: layout,
+                    canvas: canvas,
+                    settings: settings,
+                    needsProcessing: needsProcessing,
+                    hasCaptions: hasCaptions,
+                    hasWatermark: hasWatermark,
+                    captions: captions,
+                    watermark: watermark,
+                    showBranding: showBranding,
+                    totalSeconds: totalSeconds,
+                    progress: progress
+                )
+
+                // ---- 视频逐帧（主画面为时间轴基准）----
+                group.enter()
+                videoInput.requestMediaDataWhenReady(on: videoQueue) {
+                    videoPipeline.run()
+                }
+
+                // ---- 音频直通重编（与主画面同一 reader 的音频轨，独立队列）----
+                if let ai = audioInput, let ao = audioOut {
+                    group.enter()
+                    let audioPipeline = CompositeAudioPipeline(
+                        audioInput: ai,
+                        audioOutput: ao,
+                        mainReader: mainReader,
+                        group: group,
+                        runState: runState
+                    )
+                    ai.requestMediaDataWhenReady(on: audioQueue) {
+                        audioPipeline.run()
+                    }
+                }
+
+                // ---- 收尾 ----
+                let finishContext = CompositeFinishContext(
+                    mainReader: mainReader,
+                    overlayReader: overlayReader,
+                    writer: writer,
+                    runState: runState,
+                    duration: duration
+                )
+                group.notify(queue: finishQueue) {
+                    finishContext.finish(cont: cont)
+                }
+
+                // 整体超时看门狗：防止 reader/writer 卡住导致 continuation 永不 resume。
+                finishQueue.asyncAfter(deadline: .now() + overallTimeout) {
+                    finishContext.timeout(cont: cont)
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
+
+        progress(1.0)
+        return outputURL
+    }
+
+    // MARK: - Composite geometry
+
+    /// 依据布局把主画面 / 人像叠到输出画布上（CIImage，原点在左下）。
+    private static func buildComposite(
+        main: CIImage, overlay: CIImage?, layout: Layout, canvas: CGSize
+    ) -> CIImage {
+        // 先在「左上原点」的直觉坐标里定义目标矩形，再翻转到 CIImage 坐标。
+        let mainRectTL: CGRect
+        let overlayRectTL: CGRect?
+
+        switch layout {
+        case .pictureInPicture:
+            mainRectTL = CGRect(origin: .zero, size: canvas)
+            let pipW = canvas.width * 0.3
+            let pipH = pipW * (16.0 / 9.0)
+            let margin: CGFloat = 20
+            overlayRectTL = CGRect(
+                x: canvas.width - pipW - margin,
+                y: margin,
+                width: pipW, height: pipH
+            )
+        case .splitHorizontal:
+            let half = canvas.width / 2
+            mainRectTL = CGRect(x: 0, y: 0, width: half, height: canvas.height)
+            overlayRectTL = CGRect(x: half, y: 0, width: half, height: canvas.height)
+        case .splitVertical:
+            let half = canvas.height / 2
+            mainRectTL = CGRect(x: 0, y: half, width: canvas.width, height: half)   // 主画面在下半
+            overlayRectTL = CGRect(x: 0, y: 0, width: canvas.width, height: half)   // 人像在上半
+        }
+
+        let mainLayer = aspectFill(main, into: toCIRect(mainRectTL, canvas: canvas))
+        guard let ovl = overlay, let tl = overlayRectTL else { return mainLayer }
+        let overlayLayer = aspectFill(ovl, into: toCIRect(tl, canvas: canvas))
+        return overlayLayer.composited(over: mainLayer)
+    }
+
+    /// 等比铺满目标矩形（aspect-fill + 居中裁切），结果裁剪到目标矩形内。
+    private static func aspectFill(_ image: CIImage, into rect: CGRect) -> CIImage {
+        // 归一化到原点，保证后续「缩放 + 居中平移」以 (0,0) 为基准。
+        let ext = image.extent
+        let src = ext.size
+        guard src.width > 0, src.height > 0, rect.width > 0, rect.height > 0 else {
+            return image.cropped(to: rect)
+        }
+        let base = (ext.origin.x != 0 || ext.origin.y != 0)
+            ? image.transformed(by: CGAffineTransform(translationX: -ext.origin.x, y: -ext.origin.y))
+            : image
+        let scale = max(rect.width / src.width, rect.height / src.height)
+        let scaledW = src.width * scale
+        let scaledH = src.height * scale
+        var out = base.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let dx = rect.minX + (rect.width - scaledW) / 2
+        let dy = rect.minY + (rect.height - scaledH) / 2
+        out = out.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+        return out.cropped(to: rect)
+    }
+
+    /// 把「左上原点」矩形转换为 CIImage 的「左下原点」矩形。
+    private static func toCIRect(_ tl: CGRect, canvas: CGSize) -> CGRect {
+        CGRect(x: tl.minX, y: canvas.height - tl.maxY, width: tl.width, height: tl.height)
+    }
+
+    // MARK: - Frame helpers
+
+    private static func uprightCIImage(from buffer: CVImageBuffer, transform: CGAffineTransform) -> CIImage? {
+        let ci = CIImage(cvPixelBuffer: buffer)
+        guard !transform.isIdentity else {
+            return ci.extent.origin == .zero ? ci : ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+        }
+        let oriented = ci.transformed(by: transform)
+        let origin = oriented.extent.origin
+        if origin.x != 0 || origin.y != 0 {
+            return oriented.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+        }
+        return oriented
+    }
+
+    private static func allocateBuffer(from adapter: AVAssetWriterInputPixelBufferAdaptor) -> CVPixelBuffer? {
+        guard let pool = adapter.pixelBufferPool else { return nil }
+        var out: CVPixelBuffer? = nil
+        return CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess ? out : nil
+    }
+
+    // MARK: - Overlay drawing (captions + watermark)
+
+    private static func drawOverlays(
+        seconds: Double,
+        captions: [CaptionSegment],
+        watermark: Watermark?,
+        showBranding: Bool,
+        into buffer: CVPixelBuffer,
+        size: CGSize
+    ) {
+        let flags: CVPixelBufferLockFlags = []
+        CVPixelBufferLockBaseAddress(buffer, flags)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, flags) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        guard let ctx = CGContext(
+            data: base,
+            width: Int(size.width),
+            height: Int(size.height),
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGImageByteOrderInfo.order32Little.rawValue
+        ) else { return }
+
+        // 翻转到「左上原点」，文本按直觉坐标绘制。
+        ctx.translateBy(x: 0, y: size.height)
+        ctx.scaleBy(x: 1, y: -1)
+
+        // 字幕（底部居中）
+        if let seg = captions.first(where: { seconds >= $0.start && seconds < $0.end }), !seg.text.isEmpty {
+            drawCenteredText(
+                seg.text,
+                fontSize: max(18.0, size.width * 0.045),
+                weight: .semibold,
+                centerX: size.width / 2,
+                bottomY: size.height * 0.92,
+                maxWidth: size.width * 0.9,
+                ctx: ctx, canvas: size
+            )
+        }
+
+        // 自定义水印（按位置）
+        if let wm = watermark {
+            let text = WatermarkRenderer.buildDisplayText(text: wm.text, showTime: wm.showTime, recordingStartTime: wm.startTime)
+            if !text.isEmpty {
+                let fontSize = max(size.width / 30, 20)
+                drawWatermarkText(text, position: wm.position, fontSize: fontSize, ctx: ctx, canvas: size)
+            }
+        }
+
+        // 免费用户角标（右下）
+        if showBranding {
+            drawWatermarkText("DualView", position: .bottomRight, fontSize: max(size.width / 40, 16), ctx: ctx, canvas: size, alpha: 0.4)
+        }
+
+        ctx.flush()
+    }
+
+    private static func drawCenteredText(
+        _ string: String, fontSize: CGFloat, weight: UIFont.Weight,
+        centerX: CGFloat, bottomY: CGFloat, maxWidth: CGFloat,
+        ctx: CGContext, canvas: CGSize
+    ) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byWordWrapping
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize, weight: weight),
+            .paragraphStyle: style,
+            .foregroundColor: UIColor.white
+        ]
+        let attr = NSAttributedString(string: string, attributes: attrs)
+        let bounds = attr.boundingRect(
+            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+        )
+        let w = ceil(bounds.width), h = ceil(bounds.height)
+        let x = centerX - w / 2
+        let y = bottomY - h
+        ctx.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 3.0, color: UIColor.black.withAlphaComponent(0.85).cgColor)
+        attr.draw(with: CGRect(x: x, y: max(0, y), width: w, height: h),
+                  options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+    }
+
+    private static func drawWatermarkText(
+        _ string: String, position: WatermarkPosition, fontSize: CGFloat,
+        ctx: CGContext, canvas: CGSize, alpha: CGFloat = 0.8
+    ) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize, weight: .medium),
+            .foregroundColor: UIColor.white.withAlphaComponent(alpha)
+        ]
+        let attr = NSAttributedString(string: string, attributes: attrs)
+        let size = attr.size()
+        let textW = ceil(size.width) + 16, textH = ceil(size.height) + 8
+        let margin: CGFloat = 12
+        let x: CGFloat, y: CGFloat
+        switch position {
+        case .topLeft:     x = margin;                              y = margin
+        case .topRight:    x = canvas.width - textW - margin;       y = margin
+        case .bottomLeft:  x = margin;                              y = canvas.height - textH - margin
+        case .bottomRight: x = canvas.width - textW - margin;       y = canvas.height - textH - margin
+        }
+        ctx.setShadow(offset: CGSize(width: 1, height: 1), blur: 2.0, color: UIColor.black.withAlphaComponent(0.7).cgColor)
+        attr.draw(with: CGRect(x: x, y: y, width: textW, height: textH), options: [.usesLineFragmentOrigin], context: nil)
+    }
+
+    // MARK: - Helpers
+
+    private static func audioFormat(from formatDescriptions: [CMFormatDescription]) -> (sampleRate: Double, channels: Int)? {
+        guard let desc = formatDescriptions.first else { return nil }
+        guard let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(desc) else { return nil }
+        let asbd = asbdPtr.pointee
+        let rate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 44100
+        let ch = asbd.mChannelsPerFrame > 0 ? Int(asbd.mChannelsPerFrame) : 1
+        return (rate, min(max(ch, 1), 2))
+    }
+
+    private static func estimateBitrate(width: Int, height: Int) -> Int {
+        let pixels = width * height
+        let bps = Double(pixels) * 30.0 * 0.10
+        return max(2_000_000, min(Int(bps), 24_000_000))
+    }
+
+    private static func waitForWarmup(_ beauty: BeautyFilterManager) async -> Bool {
+        for _ in 0..<400 {
+            if beauty.isWarmedUp { return true }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return beauty.isWarmedUp
+    }
+
+    /// 视频合成管线：持有 reader/writer 等非 Sendable 对象，仅在单一串行 videoQueue 上运行。
+    private final class CompositeVideoPipeline: @unchecked Sendable {
+        private let videoInput: AVAssetWriterInput
+        private let mainReader: AVAssetReader
+        private let mainOut: AVAssetReaderTrackOutput
+        private let overlayReader: AVAssetReader
+        private let overlayOut: AVAssetReaderTrackOutput
+        private let pixelAdapter: AVAssetWriterInputPixelBufferAdaptor
+        private let group: DispatchGroup
+        private let runState: CompositeRunState
+        private let renderer: ExportRendererBox
+        private let mainTransform: CGAffineTransform
+        private let overlayTransform: CGAffineTransform
+        private let duration: CMTime
+        private let layout: Layout
+        private let canvas: CGSize
+        private let settings: BeautyFilterManager.Settings
+        private let needsProcessing: Bool
+        private let hasCaptions: Bool
+        private let hasWatermark: Bool
+        private let captions: [CaptionSegment]
+        private let watermark: Watermark?
+        private let showBranding: Bool
+        private let totalSeconds: Double
+        private let progress: ProgressHandler
+        // 人像前瞻缓冲（仅视频串行队列访问，无需加锁）。
+        private var heldOverlay: (img: CIImage, pts: CMTime)?
+        private var lookAheadOverlay: (img: CIImage, pts: CMTime)?
+        private var videoDone = false
+
+        init(
+            videoInput: AVAssetWriterInput,
+            mainReader: AVAssetReader,
+            mainOut: AVAssetReaderTrackOutput,
+            overlayReader: AVAssetReader,
+            overlayOut: AVAssetReaderTrackOutput,
+            pixelAdapter: AVAssetWriterInputPixelBufferAdaptor,
+            group: DispatchGroup,
+            runState: CompositeRunState,
+            renderer: ExportRendererBox,
+            mainTransform: CGAffineTransform,
+            overlayTransform: CGAffineTransform,
+            duration: CMTime,
+            layout: Layout,
+            canvas: CGSize,
+            settings: BeautyFilterManager.Settings,
+            needsProcessing: Bool,
+            hasCaptions: Bool,
+            hasWatermark: Bool,
+            captions: [CaptionSegment],
+            watermark: Watermark?,
+            showBranding: Bool,
+            totalSeconds: Double,
+            progress: @escaping ProgressHandler
+        ) {
+            self.videoInput = videoInput
+            self.mainReader = mainReader
+            self.mainOut = mainOut
+            self.overlayReader = overlayReader
+            self.overlayOut = overlayOut
+            self.pixelAdapter = pixelAdapter
+            self.group = group
+            self.runState = runState
+            self.renderer = renderer
+            self.mainTransform = mainTransform
+            self.overlayTransform = overlayTransform
+            self.duration = duration
+            self.layout = layout
+            self.canvas = canvas
+            self.settings = settings
+            self.needsProcessing = needsProcessing
+            self.hasCaptions = hasCaptions
+            self.hasWatermark = hasWatermark
+            self.captions = captions
+            self.watermark = watermark
+            self.showBranding = showBranding
+            self.totalSeconds = totalSeconds
+            self.progress = progress
+        }
+
+        private func readOverlayFrame() -> (img: CIImage, pts: CMTime)? {
+            if let la = lookAheadOverlay { lookAheadOverlay = nil; return la }
+            while overlayReader.status == .reading, let s = overlayOut.copyNextSampleBuffer() {
+                let t = CMSampleBufferGetPresentationTimeStamp(s)
+                if let ib = CMSampleBufferGetImageBuffer(s),
+                   let ci = CompositeBaker.uprightCIImage(from: ib, transform: overlayTransform) {
+                    return (ci, t)
+                }
+            }
+            return nil
+        }
+
+        func run() {
+            while !videoDone, videoInput.isReadyForMoreMediaData {
+                guard !runState.timedOut, mainReader.status == .reading else {
+                    finishVideo()
+                    return
+                }
+                guard let m = mainOut.copyNextSampleBuffer() else {
+                    finishVideo()
+                    return
+                }
+                let pts = CMSampleBufferGetPresentationTimeStamp(m)
+                if CMTimeCompare(pts, duration) > 0 {
+                    finishVideo()
+                    return
+                }
+                guard let mib = CMSampleBufferGetImageBuffer(m),
+                      let mainCI = CompositeBaker.uprightCIImage(from: mib, transform: mainTransform) else { continue }
+
+                // 推进人像到 <= pts 的最近一帧（两路帧率不一致时保持上一帧）。
+                if heldOverlay == nil { heldOverlay = readOverlayFrame() }
+                if lookAheadOverlay == nil { lookAheadOverlay = readOverlayFrame() }
+                if let la = lookAheadOverlay, CMTimeCompare(la.pts, pts) <= 0 {
+                    heldOverlay = la
+                    lookAheadOverlay = readOverlayFrame()
+                }
+
+                let overlayCI: CIImage?
+                if let h = heldOverlay {
+                    overlayCI = needsProcessing
+                        ? renderer.manager.processImageForExport(h.img, settings: settings)
+                        : h.img
+                } else {
+                    overlayCI = nil
+                }
+
+                let composited = CompositeBaker.buildComposite(
+                    main: mainCI, overlay: overlayCI, layout: layout, canvas: canvas
+                )
+                guard let outPB = CompositeBaker.allocateBuffer(from: pixelAdapter) else { continue }
+                renderer.manager.renderForExport(composited.cropped(to: CGRect(origin: .zero, size: canvas)), to: outPB)
+
+                let seconds = CMTimeGetSeconds(pts)
+                if hasCaptions || hasWatermark {
+                    CompositeBaker.drawOverlays(
+                        seconds: seconds,
+                        captions: hasCaptions ? captions : [],
+                        watermark: watermark,
+                        showBranding: showBranding,
+                        into: outPB,
+                        size: canvas
+                    )
+                }
+                if !pixelAdapter.append(outPB, withPresentationTime: pts) {
+                    runState.markAppendFailed()
+                    finishVideo()
+                    return
+                }
+                runState.recordLastTime(pts)
+
+                if totalSeconds > 0 {
+                    progress(min(1.0, max(0, seconds / totalSeconds)))
+                }
+            }
+        }
+
+        private func finishVideo() {
+            videoDone = true
+            videoInput.markAsFinished()
+            group.leave()
+        }
+    }
+
+    /// 音频直通重编管线：仅在单一串行 audioQueue 上运行。
+    private final class CompositeAudioPipeline: @unchecked Sendable {
+        private let audioInput: AVAssetWriterInput
+        private let audioOutput: AVAssetReaderTrackOutput
+        private let mainReader: AVAssetReader
+        private let group: DispatchGroup
+        private let runState: CompositeRunState
+        private var audioDone = false
+
+        init(
+            audioInput: AVAssetWriterInput,
+            audioOutput: AVAssetReaderTrackOutput,
+            mainReader: AVAssetReader,
+            group: DispatchGroup,
+            runState: CompositeRunState
+        ) {
+            self.audioInput = audioInput
+            self.audioOutput = audioOutput
+            self.mainReader = mainReader
+            self.group = group
+            self.runState = runState
+        }
+
+        func run() {
+            while !audioDone, audioInput.isReadyForMoreMediaData {
+                guard !runState.timedOut, mainReader.status == .reading,
+                      let s = audioOutput.copyNextSampleBuffer() else {
+                    finishAudio()
+                    return
+                }
+                if !audioInput.append(s) {
+                    runState.markAppendFailed()
+                    finishAudio()
+                    return
+                }
+            }
+        }
+
+        private func finishAudio() {
+            audioDone = true
+            audioInput.markAsFinished()
+            group.leave()
+        }
+    }
+
+    /// 收尾/超时上下文：统一管理 writer、reader 的完成与取消，避免 @Sendable 闭包直接捕获非 Sendable 对象。
+    private final class CompositeFinishContext: @unchecked Sendable {
+        private let mainReader: AVAssetReader
+        private let overlayReader: AVAssetReader
+        private let writer: AVAssetWriter
+        private let runState: CompositeRunState
+        private let duration: CMTime
+
+        init(
+            mainReader: AVAssetReader,
+            overlayReader: AVAssetReader,
+            writer: AVAssetWriter,
+            runState: CompositeRunState,
+            duration: CMTime
+        ) {
+            self.mainReader = mainReader
+            self.overlayReader = overlayReader
+            self.writer = writer
+            self.runState = runState
+            self.duration = duration
+        }
+
+        private func cancelAll() {
+            mainReader.cancelReading()
+            overlayReader.cancelReading()
+            writer.cancelWriting()
+        }
+
+        func finish(cont: CheckedContinuation<Void, Error>) {
+            guard runState.claimCompletion() else { return }
+            if mainReader.status == .failed || overlayReader.status == .failed || runState.appendFailed {
+                cancelAll()
+                let detail = mainReader.error?.localizedDescription
+                    ?? overlayReader.error?.localizedDescription
+                    ?? (runState.appendFailed ? "写入帧失败" : "读取过程中失败")
+                cont.resume(throwing: CompositeBakerError.readerFailed(detail))
+                return
+            }
+            let lastTime = runState.lastTime()
+            let endTime = CMTimeCompare(lastTime, .zero) == 0 ? duration : CMTimeAdd(lastTime, CMTime(value: 1, timescale: 300))
+            let finishFlag = OnceFlag()
+            writer.endSession(atSourceTime: endTime)
+            writer.finishWriting {
+                guard finishFlag.claim() else { return }
+                switch self.writer.status {
+                case .completed:
+                    cont.resume()
+                case .failed:
+                    cont.resume(throwing: CompositeBakerError.writerFailed(self.writer.error?.localizedDescription ?? "未知"))
+                default:
+                    cont.resume(throwing: CompositeBakerError.writerFailed("写入状态异常"))
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
+                if finishFlag.claim() {
+                    self.writer.cancelWriting()
+                    cont.resume(throwing: CompositeBakerError.writerFailed("结束写入超时"))
+                }
+            }
+        }
+
+        func timeout(cont: CheckedContinuation<Void, Error>) {
+            if runState.claimTimeout() {
+                cancelAll()
+                cont.resume(throwing: CompositeBakerError.writerFailed("合成处理超时"))
+            }
+        }
+    }
+
+    /// 受控传递导出渲染器：实例仅在单一串行队列上使用，因此标记 @unchecked Sendable。
+    private final class ExportRendererBox: @unchecked Sendable {
+        let manager: BeautyFilterManager
+        init(_ manager: BeautyFilterManager) { self.manager = manager }
+    }
+
+    /// 跨队列共享的运行状态：video 队列写 lastTime，finishQueue 读；看门狗/render 回调竞争 resume 权。
+    private final class CompositeRunState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastTimeValue = CMTime.zero
+        private var completed = false
+        private var timedOutValue = false
+        private var appendFailedValue = false
+
+        var timedOut: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return timedOutValue
+        }
+
+        var appendFailed: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return appendFailedValue
+        }
+
+        func recordLastTime(_ time: CMTime) {
+            lock.lock(); lastTimeValue = time; lock.unlock()
+        }
+
+        func lastTime() -> CMTime {
+            lock.lock(); defer { lock.unlock() }
+            return lastTimeValue
+        }
+
+        func markAppendFailed() {
+            lock.lock(); appendFailedValue = true; lock.unlock()
+        }
+
+        func claimCompletion() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if completed || timedOutValue { return false }
+            completed = true
+            return true
+        }
+
+        func claimTimeout() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if completed || timedOutValue { return false }
+            completed = true
+            timedOutValue = true
+            return true
+        }
+    }
+
+    private final class OnceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if claimed { return false }
+            claimed = true
+            return true
+        }
+    }
+}
+
+// MARK: - pendingOverlay 辅助（顶层自由函数以便在闭包内便捷调用）

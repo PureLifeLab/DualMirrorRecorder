@@ -18,6 +18,16 @@ struct RecordingPreset: Codable, Identifiable {
     var beautyEnabled: Bool
     var beautyIntensity: Float
     var naturalFilterEnabled: Bool
+    // 新增美颜能力（可选，兼容旧预设 JSON）
+    var filterStyleID: String?
+    var eyeBrightenEnabled: Bool?
+    var lipTintEnabled: Bool?
+    var teethWhitenEnabled: Bool?
+    var retouchIntensity: Float?
+    // 虚拟背景 / 实时字幕（可选，兼容旧预设 JSON）
+    var backgroundModeRaw: String?
+    var captionsEnabled: Bool?
+    var captionLanguageRaw: String?
     var showWatermark: Bool
     var watermarkText: String
     var showTimeWatermark: Bool
@@ -34,6 +44,10 @@ struct RecordingPreset: Codable, Identifiable {
         if enableDualAspectRatio { return true }
         if showWatermark || !watermarkText.isEmpty { return true }
         if beautyEnabled || naturalFilterEnabled { return true }
+        if (filterStyleID ?? "original") != "original" { return true }
+        if (eyeBrightenEnabled ?? false) || (lipTintEnabled ?? false) || (teethWhitenEnabled ?? false) { return true }
+        if (backgroundModeRaw ?? "off") != "off" { return true }
+        if captionsEnabled ?? false { return true }
         return false
     }
 
@@ -70,6 +84,14 @@ struct RecordingPreset: Codable, Identifiable {
         beautyEnabled: Bool = false,
         beautyIntensity: Float = 0.5,
         naturalFilterEnabled: Bool = false,
+        filterStyleID: String? = nil,
+        eyeBrightenEnabled: Bool? = nil,
+        lipTintEnabled: Bool? = nil,
+        teethWhitenEnabled: Bool? = nil,
+        retouchIntensity: Float? = nil,
+        backgroundModeRaw: String? = nil,
+        captionsEnabled: Bool? = nil,
+        captionLanguageRaw: String? = nil,
         showWatermark: Bool = false,
         watermarkText: String = "",
         showTimeWatermark: Bool = false,
@@ -92,6 +114,14 @@ struct RecordingPreset: Codable, Identifiable {
         self.beautyEnabled = beautyEnabled
         self.beautyIntensity = beautyIntensity
         self.naturalFilterEnabled = naturalFilterEnabled
+        self.filterStyleID = filterStyleID
+        self.eyeBrightenEnabled = eyeBrightenEnabled
+        self.lipTintEnabled = lipTintEnabled
+        self.teethWhitenEnabled = teethWhitenEnabled
+        self.retouchIntensity = retouchIntensity
+        self.backgroundModeRaw = backgroundModeRaw
+        self.captionsEnabled = captionsEnabled
+        self.captionLanguageRaw = captionLanguageRaw
         self.showWatermark = showWatermark
         self.watermarkText = watermarkText
         self.showTimeWatermark = showTimeWatermark
@@ -157,6 +187,14 @@ class PresetManager: ObservableObject {
         cameraManager.beautyEnabled = preset.beautyEnabled
         cameraManager.beautyIntensity = preset.beautyIntensity
         cameraManager.naturalFilterEnabled = preset.naturalFilterEnabled
+        cameraManager.filterStyleID = preset.filterStyleID ?? FilterStyle.original.rawValue
+        cameraManager.eyeBrightenEnabled = preset.eyeBrightenEnabled ?? false
+        cameraManager.lipTintEnabled = preset.lipTintEnabled ?? false
+        cameraManager.teethWhitenEnabled = preset.teethWhitenEnabled ?? false
+        cameraManager.retouchIntensity = preset.retouchIntensity ?? 0.5
+        cameraManager.backgroundMode = BeautyFilterManager.BackgroundMode(rawValue: preset.backgroundModeRaw ?? "off") ?? .off
+        cameraManager.captionsEnabled = preset.captionsEnabled ?? false
+        cameraManager.captionLanguage = CaptionLanguage(rawValue: preset.captionLanguageRaw ?? "auto") ?? .auto
         cameraManager.showWatermark = preset.showWatermark
         cameraManager.watermarkText = preset.watermarkText
         cameraManager.showTimeWatermark = preset.showTimeWatermark
@@ -183,6 +221,14 @@ class PresetManager: ObservableObject {
             beautyEnabled: cameraManager.beautyEnabled,
             beautyIntensity: cameraManager.beautyIntensity,
             naturalFilterEnabled: cameraManager.naturalFilterEnabled,
+            filterStyleID: cameraManager.filterStyleID,
+            eyeBrightenEnabled: cameraManager.eyeBrightenEnabled,
+            lipTintEnabled: cameraManager.lipTintEnabled,
+            teethWhitenEnabled: cameraManager.teethWhitenEnabled,
+            retouchIntensity: cameraManager.retouchIntensity,
+            backgroundModeRaw: cameraManager.backgroundMode.rawValue,
+            captionsEnabled: cameraManager.captionsEnabled,
+            captionLanguageRaw: cameraManager.captionLanguage.rawValue,
             showWatermark: cameraManager.showWatermark,
             watermarkText: cameraManager.watermarkText,
             showTimeWatermark: cameraManager.showTimeWatermark,

@@ -77,17 +77,48 @@ class WatermarkRenderer {
         recordingStartTime: Date? = nil,
         completion: @escaping (Result<URL, Error>) -> Void
     ) {
-        let asset = AVAsset(url: inputURL)
-
-        guard let videoTrack = asset.tracks(withMediaType: .video).first else {
-            completion(.failure(WatermarkError.noVideoTrack))
-            return
+        Task.detached(priority: .userInitiated) {
+            let result: Result<URL, Error>
+            do {
+                let url = try await renderWatermark(
+                    inputURL: inputURL,
+                    outputURL: outputURL,
+                    text: text,
+                    showTime: showTime,
+                    position: position,
+                    recordingStartTime: recordingStartTime
+                )
+                result = .success(url)
+            } catch {
+                try? FileManager.default.removeItem(at: outputURL)
+                result = .failure(error)
+            }
+            await MainActor.run {
+                completion(result)
+            }
         }
+    }
 
-        let videoSize = videoTrack.naturalSize
-        let transform = videoTrack.preferredTransform
-        let isPortrait = transform.a == 0
+    private static func renderWatermark(
+        inputURL: URL,
+        outputURL: URL,
+        text: String,
+        showTime: Bool,
+        position: WatermarkPosition,
+        recordingStartTime: Date?
+    ) async throws -> URL {
+        let asset = AVURLAsset(url: inputURL)
+
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw WatermarkError.noVideoTrack
+        }
+        let duration = try await asset.load(.duration)
+        let videoSize = try await videoTrack.load(.naturalSize)
+        let transform = try await videoTrack.load(.preferredTransform)
+        // 仅 90/270 度旋转（a 与 d 均为 0）时才交换宽高得到竖屏渲染尺寸
+        let isPortrait = transform.a == 0 && transform.d == 0
         let renderSize = isPortrait ? CGSize(width: videoSize.height, height: videoSize.width) : videoSize
+        let screenScale = await MainActor.run { UIScreen.main.scale }
 
         // Create text layer for watermark
         let displayText = buildDisplayText(text: text, showTime: showTime, recordingStartTime: recordingStartTime)
@@ -99,7 +130,7 @@ class WatermarkRenderer {
         watermarkLayer.shadowOffset = CGSize(width: 1, height: 1)
         watermarkLayer.shadowOpacity = 0.7
         watermarkLayer.shadowRadius = 2
-        watermarkLayer.contentsScale = UIScreen.main.scale
+        watermarkLayer.contentsScale = screenScale
 
         let textSize = estimateTextSize(displayText, fontSize: watermarkLayer.fontSize)
         watermarkLayer.frame = calculateFrame(textSize: textSize, position: position, containerSize: renderSize)
@@ -121,34 +152,32 @@ class WatermarkRenderer {
         composition.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: videoLayer, in: parentLayer)
 
         let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
 
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
-        if isPortrait {
-            layerInstruction.setTransform(transform, at: .zero)
-        }
+        layerInstruction.setTransform(transform, at: .zero)
         instruction.layerInstructions = [layerInstruction]
         composition.instructions = [instruction]
 
         // Export
         guard let exportSession = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
-            completion(.failure(WatermarkError.exportFailed))
-            return
+            throw WatermarkError.exportFailed
         }
 
+        try? FileManager.default.removeItem(at: outputURL)
         exportSession.outputURL = outputURL
         exportSession.outputFileType = .mp4
         exportSession.videoComposition = composition
 
-        exportSession.exportAsynchronously {
-            switch exportSession.status {
-            case .completed:
-                completion(.success(outputURL))
-            case .failed:
-                completion(.failure(exportSession.error ?? WatermarkError.exportFailed))
-            default:
-                completion(.failure(WatermarkError.exportFailed))
-            }
+        await exportSession.export()
+
+        switch exportSession.status {
+        case .completed:
+            return outputURL
+        case .cancelled:
+            throw CancellationError()
+        default:
+            throw exportSession.error ?? WatermarkError.exportFailed
         }
     }
 

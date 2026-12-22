@@ -143,7 +143,7 @@ class VideoCompositor {
             overlayLayer.frame = CGRect(origin: .zero, size: outputSize)
 
             let watermarkLayer = CATextLayer()
-            watermarkLayer.string = "DualMirror"
+            watermarkLayer.string = "DualView"
             watermarkLayer.font = UIFont.systemFont(ofSize: 16, weight: .medium)
             watermarkLayer.fontSize = 16
             watermarkLayer.foregroundColor = UIColor.white.withAlphaComponent(0.4).cgColor
@@ -172,7 +172,8 @@ class VideoCompositor {
 
         // Export
         let outputURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("composite_\(Int(Date().timeIntervalSince1970)).mov")
+            .appendingPathComponent("composite_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(8)).mov")
+        try? FileManager.default.removeItem(at: outputURL)
 
         guard let exportSession = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
             throw CompositorError.exportFailed("Cannot create export session")
@@ -185,7 +186,11 @@ class VideoCompositor {
         // Monitor progress
         let progressTask = Task {
             while !Task.isCancelled {
-                try await Task.sleep(nanoseconds: 200_000_000) // 0.2s
+                do {
+                    try await Task.sleep(nanoseconds: 200_000_000) // 0.2s
+                } catch {
+                    break
+                }
                 let progress = Double(exportSession.progress)
                 await MainActor.run { progressHandler(progress) }
             }
@@ -199,8 +204,10 @@ class VideoCompositor {
             await MainActor.run { progressHandler(1.0) }
             return outputURL
         case .cancelled:
+            try? FileManager.default.removeItem(at: outputURL)
             throw CompositorError.cancelled
         default:
+            try? FileManager.default.removeItem(at: outputURL)
             let errorMsg = exportSession.error?.localizedDescription ?? "Unknown error"
             throw CompositorError.exportFailed(errorMsg)
         }
@@ -263,7 +270,7 @@ class VideoCompositor {
         }
     }
 
-    /// Split vertical: front on top, back on bottom
+    /// Split vertical: front (main) on bottom, back (overlay) on top — 与 CompositeBaker 一致
     private func splitVerticalTransform(role: CameraRole, naturalSize: CGSize, sourceTransform: CGAffineTransform, actualSize: CGSize, outputSize: CGSize) -> CGAffineTransform {
         let halfHeight = outputSize.height / 2
         if role == .front {

@@ -78,7 +78,7 @@ class PurchaseManager: ObservableObject {
     private func grantPro(from transaction: Transaction) {
         isPro = true
         paidPrice = transaction.price
-        paidCurrency = transaction.currencyCode
+        paidCurrency = transaction.currency?.identifier
         UserDefaults.standard.set(true, forKey: "isPro")
     }
 

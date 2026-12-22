@@ -46,7 +46,9 @@ struct ContentView: View {
             if reached && !purchaseManager.isPro {
                 // Auto-show paywall after a short delay for better UX
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    showPaywall = true
+                    if !PurchaseManager.shared.isPro && cameraManager.freeLimitReached {
+                        showPaywall = true
+                    }
                 }
             }
         }

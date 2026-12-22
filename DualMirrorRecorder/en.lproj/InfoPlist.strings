@@ -1,6 +1,6 @@
 /* English app name */
-CFBundleDisplayName = "DualShot Rec";
-CFBundleName = "DualShot Rec";
+CFBundleDisplayName = "DualView Camera";
+CFBundleName = "DualView Camera";
 
 /* Permission descriptions */
 NSCameraUsageDescription = "Camera access is required to use the dual-camera synchronous recording feature, capturing both front and back camera feeds simultaneously.";

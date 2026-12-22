@@ -111,6 +111,26 @@ class CameraManager: NSObject, ObservableObject {
     @Published var beautyEnabled = false
     @Published var beautyIntensity: Float = 0.5
     @Published var naturalFilterEnabled = false
+    /// Filter style key (FilterStyle.rawValue). Defaults to "original".
+    @Published var filterStyleID: String = FilterStyle.original.rawValue
+    @Published var eyeBrightenEnabled = false
+    @Published var lipTintEnabled = false
+    @Published var teethWhitenEnabled = false
+    @Published var retouchIntensity: Float = 0.5
+    /// 虚拟背景模式（人像抠像，Pro）
+    @Published var backgroundMode: BeautyFilterManager.BackgroundMode = .off
+    /// 是否录制后生成并烧入实时字幕（Pro，端侧语音识别）
+    @Published var captionsEnabled = false
+    /// 字幕识别语言
+    @Published var captionLanguage: CaptionLanguage = .auto
+
+    /// Whether any beauty/filter/retouch/background capability is active (drives overlay visibility).
+    var isBeautyActive: Bool {
+        let style = FilterStyle(rawValue: filterStyleID) ?? .original
+        return beautyEnabled || naturalFilterEnabled || style != .original
+            || eyeBrightenEnabled || lipTintEnabled || teethWhitenEnabled
+            || backgroundMode != .off
+    }
 
     @Published var settings: RecordingSettings = RecordingSettings()
     var supports4K: Bool {
@@ -205,52 +225,159 @@ class CameraManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        restoreBeautySettings()
         let elapsed = Date().timeIntervalSince(cmInitTime)
         os_log("[Startup] CameraManager.init done after %{public}.3fs", log: startupLog, type: .info, elapsed)
     }
 
-    /// Configure camera to use SDR mode, disabling HDR for correct preview rendering
-    /// iPhone 12+ front camera defaults to Smart HDR, which causes dark preview on SDR displays
-    nonisolated private func configureCameraForSDR(_ device: AVCaptureDevice) throws {
-        // Find a 1080p SDR format (not HDR) for stable preview
-        var bestFormat: AVCaptureDevice.Format?
+    // MARK: - Beauty settings persistence
 
-        for format in device.formats {
+    private func restoreBeautySettings() {
+        let d = UserDefaults.standard
+        beautyEnabled = d.bool(forKey: "beautyEnabled")
+        if d.object(forKey: "beautyIntensity") != nil {
+            beautyIntensity = Float(d.double(forKey: "beautyIntensity"))
+        }
+        naturalFilterEnabled = d.bool(forKey: "naturalFilterEnabled")
+        filterStyleID = d.string(forKey: "filterStyleID") ?? FilterStyle.original.rawValue
+        eyeBrightenEnabled = d.bool(forKey: "eyeBrightenEnabled")
+        lipTintEnabled = d.bool(forKey: "lipTintEnabled")
+        teethWhitenEnabled = d.bool(forKey: "teethWhitenEnabled")
+        if d.object(forKey: "retouchIntensity") != nil {
+            retouchIntensity = Float(d.double(forKey: "retouchIntensity"))
+        }
+        backgroundMode = BeautyFilterManager.BackgroundMode(rawValue: d.string(forKey: "backgroundMode") ?? "") ?? .off
+        captionsEnabled = d.bool(forKey: "captionsEnabled")
+        captionLanguage = CaptionLanguage(rawValue: d.string(forKey: "captionLanguage") ?? "") ?? .auto
+    }
+
+    private func persistBeautySettings() {
+        let d = UserDefaults.standard
+        d.set(beautyEnabled, forKey: "beautyEnabled")
+        d.set(Double(beautyIntensity), forKey: "beautyIntensity")
+        d.set(naturalFilterEnabled, forKey: "naturalFilterEnabled")
+        d.set(filterStyleID, forKey: "filterStyleID")
+        d.set(eyeBrightenEnabled, forKey: "eyeBrightenEnabled")
+        d.set(lipTintEnabled, forKey: "lipTintEnabled")
+        d.set(teethWhitenEnabled, forKey: "teethWhitenEnabled")
+        d.set(Double(retouchIntensity), forKey: "retouchIntensity")
+        d.set(backgroundMode.rawValue, forKey: "backgroundMode")
+        d.set(captionsEnabled, forKey: "captionsEnabled")
+        d.set(captionLanguage.rawValue, forKey: "captionLanguage")
+    }
+
+    /// Select the best capture format for the requested resolution & frame rate.
+    /// Prefers multi-camera-capable SDR formats matching the target dimensions.
+    nonisolated private static func selectVideoFormat(
+        for device: AVCaptureDevice,
+        resolution: VideoResolution,
+        frameRate: VideoFrameRate
+    ) -> AVCaptureDevice.Format? {
+        let target = resolution.dimensions
+        let targetFPS = Double(frameRate.rawValue)
+        let targetArea = Int(target.width) * Int(target.height)
+
+        let multiCamFormats = device.formats.filter { $0.isMultiCamSupported }
+        let pool = multiCamFormats.isEmpty ? device.formats : multiCamFormats
+
+        var best: AVCaptureDevice.Format?
+        var bestScore = Int.max
+        for format in pool {
             let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let ranges = format.videoSupportedFrameRateRanges
+            let area = Int(dims.width) * Int(dims.height)
+            guard area > 0 else { continue }
 
-            // Prefer 1080p SDR format for stable preview
-            if dims.width == 1920 && dims.height == 1080 {
-                if let range = ranges.first, range.maxFrameRate >= 30 {
-                    bestFormat = format
-                    break  // 1080p is ideal, stop searching
-                }
+            let supportsFPS = format.videoSupportedFrameRateRanges.contains {
+                $0.maxFrameRate + 0.01 >= targetFPS && $0.minFrameRate <= targetFPS
             }
 
-            // Fallback: use any format at 1080p or higher
-            if bestFormat == nil && dims.width >= 1280 {
-                if let range = ranges.first, range.maxFrameRate >= 30 {
-                    bestFormat = format
-                }
+            let sizePenalty: Int
+            if dims.width == target.width && dims.height == target.height {
+                sizePenalty = 0
+            } else if area >= targetArea {
+                sizePenalty = area - targetArea + 1
+            } else {
+                sizePenalty = targetArea - area + 2
+            }
+            // Prefer SDR formats for stable preview, and formats that can hit the requested fps.
+            let hdrPenalty = format.isVideoHDRSupported ? 100_000_000 : 0
+            let fpsPenalty = supportsFPS ? 0 : 1_000_000_000
+            let score = sizePenalty + hdrPenalty + fpsPenalty
+            if score < bestScore {
+                bestScore = score
+                best = format
             }
         }
+        return best
+    }
 
-        // Configure the device
-        try device.lockForConfiguration()
-
-        if let format = bestFormat {
+    nonisolated private static func applyVideoFormat(
+        _ format: AVCaptureDevice.Format,
+        to device: AVCaptureDevice,
+        frameRate: VideoFrameRate
+    ) {
+        if !CMFormatDescriptionEqual(format.formatDescription, otherFormatDescription: device.activeFormat.formatDescription) {
             device.activeFormat = format
-            // Set frame rate
-            device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
-            device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
+        }
+        let requestedFPS = Double(frameRate.rawValue)
+        let maxFPS = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? requestedFPS
+        let minFPS = format.videoSupportedFrameRateRanges.map(\.minFrameRate).min() ?? 1
+        let effectiveFPS = max(minFPS, min(requestedFPS, maxFPS))
+        let duration = CMTime(value: 1, timescale: CMTimeScale(effectiveFPS.rounded()))
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+        if format.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = false
+        }
+    }
+
+    /// Configure camera format for the requested resolution & frame rate, preferring SDR to avoid dark preview.
+    nonisolated private static func configureVideoFormat(
+        _ device: AVCaptureDevice,
+        resolution: VideoResolution,
+        frameRate: VideoFrameRate
+    ) throws {
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+
+        if let format = selectVideoFormat(for: device, resolution: resolution, frameRate: frameRate) {
+            applyVideoFormat(format, to: device, frameRate: frameRate)
         }
 
         // Ensure continuous auto exposure for proper brightness
         if device.isExposureModeSupported(.continuousAutoExposure) {
             device.exposureMode = .continuousAutoExposure
         }
+    }
 
-        device.unlockForConfiguration()
+    /// Apply codec, bitrate, microphone and stabilization settings to both movie outputs.
+    nonisolated private static func applyMovieOutputSettings(
+        _ settings: RecordingSettings,
+        frontOutput: AVCaptureMovieFileOutput?,
+        backOutput: AVCaptureMovieFileOutput?
+    ) {
+        for output in [frontOutput, backOutput].compactMap({ $0 }) {
+            if let videoConn = output.connection(with: .video) {
+                let codec: AVVideoCodecType
+                if output.availableVideoCodecTypes.contains(settings.codec.avCodecType) {
+                    codec = settings.codec.avCodecType
+                } else {
+                    codec = .h264
+                }
+                let outputSettings: [String: Any] = [
+                    AVVideoCodecKey: codec,
+                    AVVideoCompressionPropertiesKey: [
+                        AVVideoAverageBitRateKey: settings.bitrate.bitrate
+                    ]
+                ]
+                output.setOutputSettings(outputSettings, for: videoConn)
+                if videoConn.isVideoStabilizationSupported {
+                    videoConn.preferredVideoStabilizationMode = settings.stabilizeVideo ? .auto : .off
+                }
+            }
+            output.connection(with: .audio)?.isEnabled = settings.enableMicrophone
+        }
     }
 
     func requestPermissions(completion: @escaping () -> Void) {
@@ -388,8 +515,8 @@ class CameraManager: NSObject, ObservableObject {
 
                 // Configure cameras with SDR mode (disable HDR) for correct preview rendering
                 // iPhone 12+ front camera defaults to Smart HDR, which causes dark preview on SDR displays
-                try configureCameraForSDR(frontCam)
-                try configureCameraForSDR(backCam)
+                try Self.configureVideoFormat(frontCam, resolution: currentSettings.resolution, frameRate: currentSettings.frameRate)
+                try Self.configureVideoFormat(backCam, resolution: currentSettings.resolution, frameRate: currentSettings.frameRate)
 
                 let frontDeviceInput = try AVCaptureDeviceInput(device: frontCam)
                 let backDeviceInput = try AVCaptureDeviceInput(device: backCam)
@@ -454,6 +581,9 @@ class CameraManager: NSObject, ObservableObject {
                     let conn = AVCaptureConnection(inputPorts: backAudioPorts, output: backOutput)
                     if session.canAddConnection(conn) { session.addConnection(conn) }
                 }
+
+                // Apply codec / bitrate / microphone / stabilization settings to outputs
+                Self.applyMovieOutputSettings(currentSettings, frontOutput: frontOutput, backOutput: backOutput)
 
                 // Beauty VideoDataOutput - Must use BGRA for CIFilter compatibility
                 // CRITICAL: Connect to backVideoPorts = front-facing/selfie camera
@@ -531,7 +661,7 @@ class CameraManager: NSObject, ObservableObject {
                     self.beautyOverlayLayer = pipRenderLayer
                     self.pipCameraPreviewLayer = pipPreviewLayer
                     // Default: show hardware preview, hide overlay until beauty is on
-                    let needsBeauty = self.beautyEnabled || self.naturalFilterEnabled
+                    let needsBeauty = self.isBeautyActive
                     pipPreviewLayer.isHidden = needsBeauty
                     pipRenderLayer.isHidden = !needsBeauty
 
@@ -614,7 +744,11 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func startRecording() {
-        guard let frontOutput = frontMovieOutput, let backOutput = backMovieOutput else { return }
+        guard !isRecording,
+              let frontOutput = frontMovieOutput,
+              let backOutput = backMovieOutput,
+              !frontOutput.isRecording,
+              !backOutput.isRecording else { return }
 
         // Save current layout and swap state for composite video generation
         recordingLayout = currentLayout
@@ -628,7 +762,8 @@ class CameraManager: NSObject, ObservableObject {
         recordingStartTime = Date()
 
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let timestamp = Int(Date().timeIntervalSince1970)
+        // 毫秒级时间戳：连续快速录制时避免同秒文件名互相覆盖。
+        let timestamp = Int(Date().timeIntervalSince1970 * 1000)
 
         frontVideoURL = documentsPath.appendingPathComponent("front_\(timestamp).mov")
         backVideoURL = documentsPath.appendingPathComponent("back_\(timestamp).mov")
@@ -653,9 +788,14 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func pauseRecording() {
+        // iOS 16/17 的 AVCaptureMovieFileOutput 没有真正的暂停 API，
+        // 若无条件进入暂停态，画面仍在写入却显示已暂停。
+        guard supportsPauseResume, isRecording, !isPaused else { return }
         if #available(iOS 18.0, *) {
             frontMovieOutput?.pauseRecording()
             backMovieOutput?.pauseRecording()
+        } else {
+            return
         }
         isPaused = true
         pauseStartDate = Date()
@@ -663,9 +803,12 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func resumeRecording() {
+        guard supportsPauseResume, isRecording, isPaused else { return }
         if #available(iOS 18.0, *) {
             frontMovieOutput?.resumeRecording()
             backMovieOutput?.resumeRecording()
+        } else {
+            return
         }
         if let pauseStart = pauseStartDate {
             pausedAccumulated += Date().timeIntervalSince(pauseStart)
@@ -731,21 +874,53 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func syncBeautySettings() {
-        beautyFilterManager.updateSettings(
+        let style = FilterStyle(rawValue: filterStyleID) ?? .original
+        let filterEnabled = naturalFilterEnabled || style != .original
+        beautyFilterManager.updateSettings(BeautyFilterManager.Settings(
             beautyEnabled: beautyEnabled,
             beautyIntensity: beautyIntensity,
-            filterEnabled: naturalFilterEnabled
-        )
+            filterEnabled: filterEnabled,
+            filterStyleID: style.rawValue,
+            eyeBrightenEnabled: eyeBrightenEnabled,
+            lipTintEnabled: lipTintEnabled,
+            teethWhitenEnabled: teethWhitenEnabled,
+            retouchIntensity: retouchIntensity,
+            backgroundMode: backgroundMode
+        ))
+        persistBeautySettings()
         // Toggle between hardware preview layer and beauty overlay based on settings
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let needsBeauty = self.beautyEnabled || self.naturalFilterEnabled
+            let needsBeauty = self.beautyEnabled
+                || self.naturalFilterEnabled
+                || style != .original
+                || self.eyeBrightenEnabled
+                || self.lipTintEnabled
+                || self.teethWhitenEnabled
+                || self.backgroundMode != .off
             self.pipCameraPreviewLayer?.isHidden = needsBeauty
             self.beautyOverlayLayer?.isHidden = !needsBeauty
         }
     }
 
+    /// 当前美颜/滤镜/背景设置的快照，供录制后烘片（EffectBaker）使用。
+    func beautySnapshotForBake() -> BeautyFilterManager.Settings {
+        let style = FilterStyle(rawValue: filterStyleID) ?? .original
+        return BeautyFilterManager.Settings(
+            beautyEnabled: beautyEnabled,
+            beautyIntensity: beautyIntensity,
+            filterEnabled: naturalFilterEnabled || style != .original,
+            filterStyleID: style.rawValue,
+            eyeBrightenEnabled: eyeBrightenEnabled,
+            lipTintEnabled: lipTintEnabled,
+            teethWhitenEnabled: teethWhitenEnabled,
+            retouchIntensity: retouchIntensity,
+            backgroundMode: backgroundMode
+        )
+    }
+
     func switchLayout() {
+        guard !isRecording else { return }
         switch currentLayout {
         case .pictureInPicture:
             currentLayout = .splitScreen
@@ -796,7 +971,7 @@ class CameraManager: NSObject, ObservableObject {
         }
 
         // Refresh visibility based on current beauty settings
-        let needsBeauty = beautyEnabled || naturalFilterEnabled
+        let needsBeauty = isBeautyActive
         pipCameraPreviewLayer?.isHidden = needsBeauty
         renderLayer.isHidden = !needsBeauty
 
@@ -815,14 +990,18 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func applySettings() {
+        guard !isRecording else { return }
         let backCam = self.backCamera
         let frontCam = self.frontCamera
+        let frontOutput = self.frontMovieOutput
+        let backOutput = self.backMovieOutput
         let currentSettings = self.settings
         let session = self.multiCamSession
         sessionQueue.async {
             session?.beginConfiguration()
             Self.applyCameraSettings(currentSettings, to: backCam)
             Self.applyCameraSettings(currentSettings, to: frontCam)
+            Self.applyMovieOutputSettings(currentSettings, frontOutput: frontOutput, backOutput: backOutput)
             session?.commitConfiguration()
         }
     }
@@ -832,13 +1011,11 @@ class CameraManager: NSObject, ObservableObject {
 
         do {
             try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
 
-            // Frame rate - only adjust duration, do NOT change activeFormat in MultiCam
-            let targetFPS = Double(settings.frameRate.rawValue)
-            let currentRanges = device.activeFormat.videoSupportedFrameRateRanges
-            if currentRanges.contains(where: { $0.maxFrameRate >= targetFPS && $0.minFrameRate <= targetFPS }) {
-                device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
-                device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
+            // Resolution + frame rate: select a matching multi-cam capable format.
+            if let format = selectVideoFormat(for: device, resolution: settings.resolution, frameRate: settings.frameRate) {
+                applyVideoFormat(format, to: device, frameRate: settings.frameRate)
             }
 
             // Exposure lock
@@ -861,8 +1038,6 @@ class CameraManager: NSObject, ObservableObject {
             } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
                 device.whiteBalanceMode = .continuousAutoWhiteBalance
             }
-
-            device.unlockForConfiguration()
         } catch {
             print("Failed to apply settings: \(error)")
         }
@@ -937,21 +1112,42 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func cleanUp() {
+        if isRecording {
+            stopRecording()
+        }
         stopRecordingTimer()
         cancelCountdown()
 
         // Remove notification observers
         NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        lifecycleObserversRegistered = false
+        pendingPermissionRequest = nil
 
         let session = multiCamSession
+        let sessionQueue = self.sessionQueue
         sessionQueue.async {
             session?.stopRunning()
         }
 
+        beautyVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
         frontPreviewLayer?.removeFromSuperlayer()
         backPreviewLayer?.removeFromSuperlayer()
         pipCameraPreviewLayer?.removeFromSuperlayer()
+        physicalFrontPreviewLayer?.removeFromSuperlayer()
+        beautyOverlayLayer?.removeFromSuperlayer()
+
+        // Turn off torch before releasing camera references
+        if let camera = physicalBackCamera, camera.hasTorch, camera.torchMode != .off {
+            do {
+                try camera.lockForConfiguration()
+                camera.torchMode = .off
+                camera.unlockForConfiguration()
+            } catch {
+                print("Failed to turn off torch: \(error)")
+            }
+        }
+
         multiCamSession = nil
         frontMovieOutput = nil
         backMovieOutput = nil
@@ -961,10 +1157,33 @@ class CameraManager: NSObject, ObservableObject {
         frontCamera = nil
         backCamera = nil
         physicalBackCamera = nil
+        frontPreviewLayer = nil
+        backPreviewLayer = nil
+        pipCameraPreviewLayer = nil
+        physicalFrontPreviewLayer = nil
+        beautyOverlayLayer = nil
+        beautyVideoDataOutput = nil
         mainPreviewViewRef = nil
         pipPreviewViewRef = nil
+
+        // Reset recording/session state so a restart does not inherit stale values.
+        isRecording = false
+        isPaused = false
+        recordingDuration = 0
+        startTime = nil
+        pauseStartDate = nil
+        pausedAccumulated = 0
+        wasRecordingBeforeBackground = false
+        pendingRecordingCount = 0
+        completedRecordingURLs = []
+        frontVideoURL = nil
+        backVideoURL = nil
+        recordingStartTime = nil
+        recordingShowWatermark = false
         isCameraConfigured = false
         isReady = false
+        flashEnabled = false
+        lastZoomFactor = 1.0
     }
 
     func formatDuration(_ seconds: Int) -> String {
@@ -978,8 +1197,13 @@ class CameraManager: NSObject, ObservableObject {
     @objc private func appWillResignActive() {
         // App going to background (screen lock, app switch, etc.)
         if isRecording && !isPaused {
-            wasRecordingBeforeBackground = true
-            pauseRecording()
+            if supportsPauseResume {
+                wasRecordingBeforeBackground = true
+                pauseRecording()
+            } else {
+                // iOS 16/17 无法真正暂停，进入后台时直接结束录制，避免后台继续写入。
+                stopRecording()
+            }
         }
         // Notify preview to update watermark
         NotificationCenter.default.post(name: .cameraManagerSettingsChanged, object: nil)
@@ -1009,21 +1233,32 @@ class CameraManager: NSObject, ObservableObject {
 
 extension CameraManager: AVCaptureFileOutputRecordingDelegate {
     nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
-        if let error = error {
-            print("Recording error: \(error)")
+        // AVFoundation 有时在 error 非空的同时通过 userInfo 标记文件已成功写完
+        // （AVErrorRecordingSuccessfullyFinishedKey），此时文件仍然可用。
+        let nsError = error as NSError?
+        let finishedSuccessfully = nsError?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
+        let effectiveError: Error? = finishedSuccessfully ? nil : error
+
+        if let effectiveError = effectiveError {
+            print("Recording error: \(effectiveError)")
         }
 
         Task { @MainActor in
             // Always decrement, even on error — otherwise pendingRecordingCount
             // never reaches zero and the video is silently lost forever.
-            if error == nil {
+            if effectiveError == nil {
                 self.completedRecordingURLs.append(outputFileURL)
+            } else {
+                // 失败的 mov 不能参与成片，删除以免残留垃圾文件。
+                try? FileManager.default.removeItem(at: outputFileURL)
             }
-            self.pendingRecordingCount -= 1
+            if self.pendingRecordingCount > 0 {
+                self.pendingRecordingCount -= 1
+            }
 
             if self.pendingRecordingCount <= 0 {
-                if error != nil {
-                    self.cameraError = "录制失败: \(error!.localizedDescription)"
+                if let effectiveError = effectiveError {
+                    self.cameraError = "录制失败: \(effectiveError.localizedDescription)"
                 }
                 self.handleAllRecordingsCompleted()
             }
@@ -1046,155 +1281,383 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         let currentSettings = settings
         let layout = recordingLayout
 
-        // Identify front and back URLs
-        let frontURL = urls.first { $0.lastPathComponent.hasPrefix("front_") }
-        let backURL = urls.first { $0.lastPathComponent.hasPrefix("back_") }
+        // Identify front and back URLs.
+        // front_ = rear/main camera (no beauty). back_ = selfie camera (beauty/filter/background live on this one).
+        let rearURL = urls.first { $0.lastPathComponent.hasPrefix("front_") }
+        let selfieURL = urls.first { $0.lastPathComponent.hasPrefix("back_") }
 
-        // Count how many heavy exports will run so progress can be split evenly.
-        var jobs: [() async -> Void] = []
-
-        if currentSettings.saveFrontVideo, let url = frontURL {
-            if currentSettings.enableDualAspectRatio {
-                jobs.append { [weak self] in await self?.processAndSaveAsync(url: url) }
-            } else {
-                saveToAlbum(url: url)
-            }
-        }
-
-        if currentSettings.saveBackVideo, let url = backURL {
-            if currentSettings.enableDualAspectRatio {
-                jobs.append { [weak self] in await self?.processAndSaveAsync(url: url) }
-            } else {
-                saveToAlbum(url: url)
-            }
-        }
-
-        if currentSettings.saveCompositeVideo, let fURL = frontURL, let bURL = backURL {
-            jobs.append { [weak self] in await self?.generateCompositeVideoAsync(frontURL: fURL, backURL: bURL, layout: layout) }
-        }
-
-        let total = Double(jobs.count)
-        for (index, job) in jobs.enumerated() {
-            let base = Double(index) / total
-            let weight = 1.0 / total
-            enqueueExport {
-                self.exportProgressBase = base
-                self.exportProgressWeight = weight
-                await job()
-                self.processingProgress = min(1.0, base + weight)
-            }
-            // Mark processing active as soon as the first job is queued.
-            if index == 0 {
-                isProcessing = true
-                processingProgress = 0
-            }
-        }
-
-        if jobs.isEmpty {
+        guard rearURL != nil || selfieURL != nil else {
             isProcessing = false
-        } else {
-            // Final job in the chain marks the whole export batch done.
-            enqueueExport {
+            return
+        }
+
+        isProcessing = true
+        processingProgress = 0
+
+        enqueueExport { [weak self] in
+            guard let self = self else { return }
+            defer {
                 self.processingProgress = 1.0
                 self.isProcessing = false
             }
-        }
-
-        // Clean up files that user doesn't want saved
-        if !currentSettings.saveFrontVideo, let url = frontURL, !currentSettings.saveCompositeVideo {
-            try? FileManager.default.removeItem(at: url)
-        }
-        if !currentSettings.saveBackVideo, let url = backURL, !currentSettings.saveCompositeVideo {
-            try? FileManager.default.removeItem(at: url)
+            await self.runPostRecordingPipeline(rearURL: rearURL, selfieURL: selfieURL, settings: currentSettings, layout: layout)
         }
     }
 
-    /// Generate composite video from front + back recordings
-    private func generateCompositeVideoAsync(frontURL: URL, backURL: URL, layout: RecordingLayout) async {
-        let compositorLayout: VideoCompositor.CompositeLayout
-        switch layout {
-        case .pictureInPicture:
-            compositorLayout = .pictureInPicture
-        case .splitScreen:
-            compositorLayout = .splitHorizontal
-        case .splitScreenVertical:
-            compositorLayout = .splitVertical
+    /// Sequential post-recording flow:
+    /// 1. (Optional) transcribe selfie audio on-device → caption segments
+    /// 2. (Optional) bake beauty/filter/background(+captions) into the selfie video
+    /// 3. Save rear / selfie and generate composite as configured, using the baked selfie where produced.
+    private func runPostRecordingPipeline(
+        rearURL: URL?,
+        selfieURL: URL?,
+        settings currentSettings: RecordingSettings,
+        layout: RecordingLayout
+    ) async {
+        let snapshot = beautySnapshotForBake()
+        let pro = PurchaseManager.shared.isPro
+        // 与字幕一致：未解锁 Pro 时不烘入美颜/滤镜/虚拟背景。
+        let effectsOn = pro && BeautyFilterManager.needsProcessing(snapshot)
+        let wantCaptions = captionsEnabled && pro
+
+        let compositeOn = currentSettings.saveCompositeVideo && rearURL != nil && selfieURL != nil
+        let saveRearIndividual = currentSettings.saveFrontVideo && rearURL != nil
+        let saveSelfieIndividual = currentSettings.saveBackVideo && selfieURL != nil
+        let needCaptions = wantCaptions && (compositeOn || saveSelfieIndividual)
+
+        // 各阶段共享的可变状态。
+        final class Box {
+            var captionSegments: [CaptionSegment] = []
+            var bakedSelfie: URL?       // 独立自拍导出用的烘片（仅在需要时产生）
+            var selfieForExport: URL?   // 独立自拍导出的最终来源（烘片或原始）
+            /// 已登记进本地影集的成片，清理时绝不能删除。
+            var keptURLs: Set<URL> = []
+            /// 已生成但只作中间用途的文件（如 dualAspect 裁切后的源文件），清理时按需删除。
+            var disposableURLs: Set<URL> = []
+        }
+        let box = Box()
+        box.selfieForExport = selfieURL
+
+        // 阶段列表：串行执行，进度均分。
+        var stages: [() async -> Void] = []
+
+        // Stage A: 端侧转写（合成与独立自拍共用，仅做一次）。
+        if needCaptions, let raw = selfieURL {
+            stages.append { [weak self] in
+                guard let self = self else { return }
+                do {
+                    box.captionSegments = try await CaptionManager.shared.transcribe(
+                        audioFileURL: raw, language: self.captionLanguage)
+                } catch {
+                    print("Caption transcribe failed: \(error.localizedDescription)")
+                    box.captionSegments = []
+                }
+            }
         }
 
-        let outputSize = compositeOutputSize()
+        // Stage B: 独立自拍导出。需要效果/字幕时单独烘一份（这是「个人文件」这一次编码，
+        // 与合成成片的编码彼此独立，互不复用中间产物）。
+        if saveSelfieIndividual, let raw = selfieURL {
+            stages.append { [weak self] in
+                guard let self = self else { return }
+                let segs = box.captionSegments
+                if effectsOn || !segs.isEmpty {
+                    let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+                    let bakedURL = documentsPath.appendingPathComponent("beauty_selfie_\(timestamp).mp4")
+                    do {
+                        _ = try await EffectBaker.bake(
+                            inputURL: raw,
+                            settings: snapshot,
+                            captions: segs,
+                            outputURL: bakedURL,
+                            progress: { [weak self] p in
+                                Task { @MainActor in self?.reportExportProgress(local: p) }
+                            }
+                        )
+                        box.bakedSelfie = bakedURL
+                        box.selfieForExport = bakedURL
+                    } catch {
+                        print("Effect bake failed: \(error.localizedDescription)")
+                        box.selfieForExport = raw
+                    }
+                }
+                let src = box.selfieForExport ?? raw
+                if currentSettings.enableDualAspectRatio {
+                    let saved = await self.processAndSaveAsync(url: src)
+                    if saved.contains(src) {
+                        box.keptURLs.insert(src)
+                    } else {
+                        box.keptURLs.formUnion(saved)
+                        box.disposableURLs.insert(src)
+                    }
+                } else {
+                    self.saveToAlbum(url: src)
+                    box.keptURLs.insert(src)
+                }
+            }
+        }
+
+        // Stage C: 后置主画面单独导出。
+        if saveRearIndividual, let url = rearURL {
+            stages.append { [weak self] in
+                if currentSettings.enableDualAspectRatio {
+                    let saved = await self?.processAndSaveAsync(url: url) ?? []
+                    if saved.contains(url) {
+                        box.keptURLs.insert(url)
+                    } else {
+                        box.keptURLs.formUnion(saved)
+                        box.disposableURLs.insert(url)
+                    }
+                } else {
+                    self?.saveToAlbum(url: url)
+                    box.keptURLs.insert(url)
+                }
+            }
+        }
+
+        // Stage D: 合成成片 —— 单次编码：主画面 + 人像 + 美颜/滤镜/抠像 + 字幕 + 水印，
+        // 一并烘进一个 AVAssetWriter 会话（人像直接从原始自拍读取，不再先烘后合成）。
+        if compositeOn, let rURL = rearURL, let sURL = selfieURL {
+            stages.append { [weak self] in
+                guard let self = self else { return }
+                await self.exportCompositeUnified(
+                    mainURL: rURL,
+                    overlayRawURL: sURL,
+                    layout: layout,
+                    snapshot: snapshot,
+                    effectsOn: effectsOn,
+                    captions: box.captionSegments,
+                    existingBakedSelfie: box.bakedSelfie,
+                    pro: pro,
+                    resolution: currentSettings.resolution
+                )
+            }
+        }
+
+        let total = Double(max(stages.count, 1))
+        for (index, stage) in stages.enumerated() {
+            let base = Double(index) / total
+            let weight = 1.0 / total
+            exportProgressBase = base
+            exportProgressWeight = weight
+            await stage()
+            processingProgress = min(1.0, base + weight)
+        }
+
+        // Cleanup：删除未作为成片登记的中间/原始文件。
+        // 说明：saveToAlbum 会把对应文件登记进本地影集（Documents 引用），必须保留；
+        // 合成成片由 exportCompositeUnified 写到独立文件并自行登记，不在这里处理。
+        let fm = FileManager.default
+        var removable = box.disposableURLs
+        // 原始后置：未单独保存 → 删除（合成只读不存）。
+        if !saveRearIndividual, let url = rearURL {
+            removable.insert(url)
+        }
+        // 原始自拍：未登记为成片 → 删除。
+        if let raw = selfieURL, !box.keptURLs.contains(raw) {
+            removable.insert(raw)
+        }
+        // 烘出的自拍：未登记为成片 → 删除（如仅作 dualAspect 裁切源或合成中间片）。
+        if let baked = box.bakedSelfie, !box.keptURLs.contains(baked) {
+            removable.insert(baked)
+        }
+        // 已登记为成片的文件一律不删。
+        removable.subtract(box.keptURLs)
+        for url in removable where fm.fileExists(atPath: url.path) {
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    /// 单次编码合成成片：把主画面、人像、美颜/滤镜/抠像、字幕、水印一并烘进一个 AVAssetWriter 会话。
+    /// 失败时回退到旧的「先烘/复用烘片 + VideoCompositor 多趟合成」，保证成片不丢。
+    private func exportCompositeUnified(
+        mainURL: URL,
+        overlayRawURL: URL,
+        layout: RecordingLayout,
+        snapshot: BeautyFilterManager.Settings,
+        effectsOn: Bool,
+        captions: [CaptionSegment],
+        existingBakedSelfie: URL?,
+        pro: Bool,
+        resolution: VideoResolution
+    ) async {
+        let bakerLayout: CompositeBaker.Layout
+        switch layout {
+        case .pictureInPicture:     bakerLayout = .pictureInPicture
+        case .splitScreen:          bakerLayout = .splitHorizontal
+        case .splitScreenVertical:  bakerLayout = .splitVertical
+        }
+
+        let outputSize = compositeOutputSize(for: resolution)
+        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+        let outputURL = documentsPath.appendingPathComponent("composite_\(timestamp).mp4")
+
+        let watermark: CompositeBaker.Watermark? = recordingShowWatermark
+            ? CompositeBaker.Watermark(
+                text: recordingWatermarkText,
+                showTime: recordingShowTimeWatermark,
+                position: recordingWatermarkPosition,
+                startTime: recordingStartTime
+            )
+            : nil
+        let showBranding = !pro
+
+        do {
+            _ = try await CompositeBaker.compose(
+                mainURL: mainURL,
+                overlayURL: overlayRawURL,
+                layout: bakerLayout,
+                outputSize: outputSize,
+                settings: snapshot,
+                applyEffects: effectsOn,
+                captions: captions,
+                watermark: watermark,
+                showBranding: showBranding,
+                outputURL: outputURL,
+                progress: { [weak self] p in
+                    Task { @MainActor in self?.reportExportProgress(local: p) }
+                }
+            )
+            saveToAlbum(url: outputURL)
+            return
+        } catch {
+            print("Unified composite failed, falling back: \(error.localizedDescription)")
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+
+        // 回退：旧的多次编码路径
+        await generateCompositeFallback(
+            mainURL: mainURL,
+            overlayRawURL: overlayRawURL,
+            layout: layout,
+            snapshot: snapshot,
+            effectsOn: effectsOn,
+            captions: captions,
+            existingBakedSelfie: existingBakedSelfie,
+            resolution: resolution
+        )
+    }
+
+    /// 旧式回退合成：确定人像源（复用已烘片 / 现场烘 / 原始），再用 VideoCompositor 合成并按需叠水印。
+    /// 仅作为 CompositeBaker 失败时的兜底，运行频率极低。
+    private func generateCompositeFallback(
+        mainURL: URL,
+        overlayRawURL: URL,
+        layout: RecordingLayout,
+        snapshot: BeautyFilterManager.Settings,
+        effectsOn: Bool,
+        captions: [CaptionSegment],
+        existingBakedSelfie: URL?,
+        resolution: VideoResolution
+    ) async {
+        var overlaySource = overlayRawURL
+        var tempBaked: URL? = nil
+        if let baked = existingBakedSelfie {
+            overlaySource = baked
+        } else if effectsOn || !captions.isEmpty {
+            let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+            let bakedURL = documentsPath.appendingPathComponent("beauty_selfie_fb_\(timestamp).mp4")
+            do {
+                _ = try await EffectBaker.bake(
+                    inputURL: overlayRawURL,
+                    settings: snapshot,
+                    captions: captions,
+                    outputURL: bakedURL,
+                    progress: { _ in }
+                )
+                overlaySource = bakedURL
+                tempBaked = bakedURL
+            } catch {
+                print("Fallback bake failed: \(error.localizedDescription)")
+                try? FileManager.default.removeItem(at: bakedURL)
+            }
+        }
+
+        let compositorLayout: VideoCompositor.CompositeLayout
+        switch layout {
+        case .pictureInPicture:     compositorLayout = .pictureInPicture
+        case .splitScreen:          compositorLayout = .splitHorizontal
+        case .splitScreenVertical:  compositorLayout = .splitVertical
+        }
+        let outputSize = compositeOutputSize(for: resolution)
 
         do {
             let compositor = VideoCompositor()
             let compositeURL = try await compositor.compose(
-                frontURL: frontURL,   // "front" role = main/full-screen
-                backURL: backURL,     // "back" role = overlay/PiP
+                frontURL: mainURL,          // "front" role = 主画面（铺满/底图）
+                backURL: overlaySource,     // "back" role = 人像（小窗/分屏）
                 layout: compositorLayout,
                 outputSize: outputSize,
-                progressHandler: { progress in
-                    Task { @MainActor in
-                        self.reportExportProgress(local: progress * 0.8)  // 80% for composition
-                    }
+                progressHandler: { [weak self] progress in
+                    Task { @MainActor in self?.reportExportProgress(local: progress * 0.8) }
                 }
             )
 
-            // Apply watermark if enabled
             let finalURL: URL
-            if self.recordingShowWatermark {
-                finalURL = try await self.applyWatermarkToVideo(
-                    inputURL: compositeURL,
-                    progressHandler: { progress in
-                        Task { @MainActor in
-                            self.reportExportProgress(local: 0.8 + progress * 0.2)  // 20% for watermark
+            if recordingShowWatermark {
+                do {
+                    finalURL = try await applyWatermarkToVideo(
+                        inputURL: compositeURL,
+                        progressHandler: { [weak self] progress in
+                            Task { @MainActor in self?.reportExportProgress(local: 0.8 + progress * 0.2) }
                         }
-                    }
-                )
-                try? FileManager.default.removeItem(at: compositeURL)
+                    )
+                    try? FileManager.default.removeItem(at: compositeURL)
+                } catch {
+                    // 叠水印失败时清理未登记的无水印中间合成文件。
+                    try? FileManager.default.removeItem(at: compositeURL)
+                    throw error
+                }
             } else {
                 finalURL = compositeURL
             }
-
-            self.saveToAlbum(url: finalURL)
-
-            // Clean up source files if user doesn't want them individually
-            if !self.settings.saveFrontVideo {
-                try? FileManager.default.removeItem(at: frontURL)
-            }
-            if !self.settings.saveBackVideo {
-                try? FileManager.default.removeItem(at: backURL)
-            }
+            saveToAlbum(url: finalURL)
         } catch {
-            print("Composite generation error: \(error)")
+            print("Fallback composite generation error: \(error)")
+        }
+
+        if let t = tempBaked {
+            try? FileManager.default.removeItem(at: t)
         }
     }
 
     /// Apply watermark to a video file
     private func applyWatermarkToVideo(inputURL: URL, progressHandler: @escaping (Double) -> Void) async throws -> URL {
         let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("watermarked_\(Int(Date().timeIntervalSince1970)).mp4")
+            .appendingPathComponent("watermarked_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(8)).mp4")
 
-        return try await withCheckedThrowingContinuation { continuation in
-            WatermarkRenderer.applyWatermarkToVideo(
-                inputURL: inputURL,
-                outputURL: outputURL,
-                text: recordingWatermarkText,
-                showTime: recordingShowTimeWatermark,
-                position: recordingWatermarkPosition,
-                recordingStartTime: recordingStartTime
-            ) { result in
-                switch result {
-                case .success(let url):
-                    progressHandler(1.0)
-                    continuation.resume(returning: url)
-                case .failure(let error):
-                    continuation.resume(throwing: error)
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                WatermarkRenderer.applyWatermarkToVideo(
+                    inputURL: inputURL,
+                    outputURL: outputURL,
+                    text: recordingWatermarkText,
+                    showTime: recordingShowTimeWatermark,
+                    position: recordingWatermarkPosition,
+                    recordingStartTime: recordingStartTime
+                ) { result in
+                    switch result {
+                    case .success(let url):
+                        progressHandler(1.0)
+                        continuation.resume(returning: url)
+                    case .failure(let error):
+                        try? FileManager.default.removeItem(at: outputURL)
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
         }
     }
 
-    /// Calculate output size for composite video based on resolution setting
-    private func compositeOutputSize() -> CGSize {
-        switch settings.resolution {
+    /// Calculate output size for composite video based on recording-time resolution setting
+    private func compositeOutputSize(for resolution: VideoResolution) -> CGSize {
+        switch resolution {
         case .r4K:
             return CGSize(width: 2160, height: 3840)
         case .r2_7K:
@@ -1204,7 +1667,8 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         }
     }
 
-    private func processAndSaveAsync(url: URL) async {
+    /// 返回最终已保存的文件列表（dualAspect 成功时为裁切产物；失败回退保存原文件）。
+    private func processAndSaveAsync(url: URL) async -> [URL] {
         do {
             let processor = VideoProcessor()
             let results = try await processor.processVideo(
@@ -1219,16 +1683,20 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
             for resultURL in results {
                 saveToAlbum(url: resultURL)
             }
+            return results
         } catch {
             print("Processing error: \(error)")
             // Fallback: save original
             saveToAlbum(url: url)
+            return [url]
         }
     }
 
     private func saveToAlbum(url: URL) {
-        // Register in local gallery
-        VideoStorageManager.shared.registerVideo(url: url)
+        // Register in local gallery（后台计算时长/缩略图，避免阻塞主线程）
+        Task { @MainActor in
+            await VideoStorageManager.shared.registerVideoAsync(url: url)
+        }
 
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else { return }
@@ -1252,9 +1720,10 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     nonisolated func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         
-        // Fast path: no beauty - hardware preview layer handles rendering, skip all processing
+        // Fast path: no beauty/filter/retouch/background active - hardware preview layer
+        // handles rendering, skip all processing.
         let settings = beautyFilterManager.currentSettings()
-        if !settings.beautyEnabled && !settings.filterEnabled {
+        if !BeautyFilterManager.needsProcessing(settings) {
             return
         }
         
