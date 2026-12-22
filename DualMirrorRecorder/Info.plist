@@ -30,13 +30,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>用于双摄同录与实时美颜拍摄，画面仅在本机处理，不上传。</string>
+	<string>Used for dual-camera simultaneous recording and real-time beauty effects. Footage is processed on-device and never uploaded.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>用于在录制视频时录入环境声音，仅在需要时访问。</string>
+	<string>Used to capture ambient audio while recording video; accessed only when needed.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>用于将录制完成的视频保存到你的相册。</string>
+	<string>Used to save finished recordings to your photo library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>用于在录制结束后于本机将语音转成字幕并烧入成片，识别全程离线完成，音频不上传。</string>
+	<string>Used after recording to transcribe speech into captions on-device and burn them into the video. Recognition runs entirely offline; audio is never uploaded.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -59,13 +59,6 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-	</array>
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 </dict>
 </plist>

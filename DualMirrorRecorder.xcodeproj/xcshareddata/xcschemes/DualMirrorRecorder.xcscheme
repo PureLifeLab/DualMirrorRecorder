@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Scheme
-   LastUpgradeVersion = "2630"
+   LastUpgradeVersion = "1500"
    version = "1.7">
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
-      buildArchitectures = "Automatic">
+      runPostActionsOnFailure = "NO">
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
@@ -15,7 +15,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "486BCFA429A9A137004B555A"
+               BlueprintIdentifier = "D07714BEB0F435CF688164E2"
                BuildableName = "DualMirrorRecorder.app"
                BlueprintName = "DualMirrorRecorder"
                ReferencedContainer = "container:DualMirrorRecorder.xcodeproj">
@@ -28,7 +28,20 @@
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES"
-      shouldAutocreateTestPlan = "YES">
+      onlyGenerateCoverageForSpecifiedTargets = "NO">
+      <MacroExpansion>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "D07714BEB0F435CF688164E2"
+            BuildableName = "DualMirrorRecorder.app"
+            BlueprintName = "DualMirrorRecorder"
+            ReferencedContainer = "container:DualMirrorRecorder.xcodeproj">
+         </BuildableReference>
+      </MacroExpansion>
+      <Testables>
+      </Testables>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
@@ -44,12 +57,14 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "486BCFA429A9A137004B555A"
+            BlueprintIdentifier = "D07714BEB0F435CF688164E2"
             BuildableName = "DualMirrorRecorder.app"
             BlueprintName = "DualMirrorRecorder"
             ReferencedContainer = "container:DualMirrorRecorder.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <CommandLineArguments>
+      </CommandLineArguments>
       <StoreKitConfigurationFileReference
          identifier = "../../DualMirrorRecorder/Products.storekit">
       </StoreKitConfigurationFileReference>
@@ -64,12 +79,14 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "486BCFA429A9A137004B555A"
+            BlueprintIdentifier = "D07714BEB0F435CF688164E2"
             BuildableName = "DualMirrorRecorder.app"
             BlueprintName = "DualMirrorRecorder"
             ReferencedContainer = "container:DualMirrorRecorder.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </ProfileAction>
    <AnalyzeAction
       buildConfiguration = "Debug">

@@ -3,6 +3,7 @@ CFBundleDisplayName = "DualView Camera";
 CFBundleName = "DualView Camera";
 
 /* Permission descriptions */
-NSCameraUsageDescription = "Camera access is required to use the dual-camera synchronous recording feature, capturing both front and back camera feeds simultaneously.";
-NSMicrophoneUsageDescription = "Microphone access is required to record audio with your video.";
-NSPhotoLibraryAddUsageDescription = "Photo library access is required to save recorded videos to your album.";
+NSCameraUsageDescription = "Used for dual-camera simultaneous recording and real-time beauty effects. Footage is processed on-device and never uploaded.";
+NSMicrophoneUsageDescription = "Used to capture ambient audio while recording video; accessed only when needed.";
+NSPhotoLibraryAddUsageDescription = "Used to save finished recordings to your photo library.";
+NSSpeechRecognitionUsageDescription = "Used after recording to transcribe speech into captions on-device and burn them into the video. Recognition runs entirely offline; audio is never uploaded.";

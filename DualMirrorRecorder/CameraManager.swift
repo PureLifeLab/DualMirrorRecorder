@@ -420,7 +420,7 @@ class CameraManager: NSObject, ObservableObject {
             os_log("[Startup] requestPermissions notify after %{public}.3fs", log: startupLog, type: .info, elapsed)
             let videoStatus = AVCaptureDevice.authorizationStatus(for: .video)
             if videoStatus == .denied || videoStatus == .restricted {
-                self.cameraError = NSLocalizedString("Camera permission denied. Please enable in Settings > Privacy > Camera.", comment: "")
+                self.cameraError = L10n.cameraPermissionDenied
             }
             // Call completion immediately - camera setup will be deferred
             completion()
@@ -490,7 +490,7 @@ class CameraManager: NSObject, ObservableObject {
 
             guard AVCaptureMultiCamSession.isMultiCamSupported else {
                 DispatchQueue.main.async {
-                    self.cameraError = NSLocalizedString("Dual camera not supported on this device. Requires iPhone XS or later.", comment: "")
+                    self.cameraError = L10n.dualCameraRequiresNewerDevice
                 }
                 return
             }
@@ -570,6 +570,13 @@ class CameraManager: NSObject, ObservableObject {
                     if session.canAddConnection(conn) {
                         session.addConnection(conn)
                         if conn.isVideoOrientationSupported { conn.videoOrientation = .portrait }
+                        // 自拍镜像语义：预览层与美颜数据流都固定为镜像，这里把录制连接也显式固定为镜像，
+                        // 保证原始自拍、EffectBaker 烘片与 CompositeBaker 合成成片里人像左右与预览一致，
+                        // 不依赖 automaticallyAdjustsVideoMirroring 在不同 iOS 版本上的默认行为。
+                        if conn.isVideoMirroringSupported {
+                            conn.automaticallyAdjustsVideoMirroring = false
+                            conn.isVideoMirrored = true
+                        }
                         if conn.isVideoStabilizationSupported {
                             conn.preferredVideoStabilizationMode = currentSettings.stabilizeVideo ? .auto : .off
                         }
@@ -600,7 +607,10 @@ class CameraManager: NSObject, ObservableObject {
                     if session.canAddConnection(dataConn) {
                         session.addConnection(dataConn)
                         if dataConn.isVideoOrientationSupported { dataConn.videoOrientation = .portrait }
-                        if dataConn.isVideoMirroringSupported { dataConn.isVideoMirrored = true }
+                        if dataConn.isVideoMirroringSupported {
+                            dataConn.automaticallyAdjustsVideoMirroring = false
+                            dataConn.isVideoMirrored = true
+                        }
                         beautyOutputAdded = true
                     }
                 }

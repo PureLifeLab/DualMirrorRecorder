@@ -77,6 +77,8 @@ enum L10n {
 
     // Errors
     static var dualCameraNotSupported: String { isChinese ? "此设备不支持双摄像头录制" : "Dual camera not supported on this device" }
+    static var dualCameraRequiresNewerDevice: String { isChinese ? "此设备不支持双摄像头录制，需要 iPhone XS 或更新机型" : "Dual camera not supported on this device. Requires iPhone XS or later." }
+    static var cameraPermissionDenied: String { isChinese ? "相机权限被拒绝，请在「设置 > 隐私与安全性 > 相机」中开启" : "Camera permission denied. Please enable in Settings > Privacy > Camera." }
     static var cameraSetupFailed: String { isChinese ? "相机初始化失败" : "Camera setup failed" }
 
     // MARK: - Paywall

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		03608AC5093454EF06266A9E /* CompositeBaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB46E15E5D0C4946CFCC8F04 /* CompositeBaker.swift */; };
 		0DB18D6CE5416BDFA1EEB945 /* VideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20A4D7B6A1176A0FB4186EE /* VideoPlayerView.swift */; };
+		46DF1E1B174A0732E7F72684 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 74192D0E535B660820505E07 /* PrivacyInfo.xcprivacy */; };
 		6C0BCA36202AA6985CDF17DE /* PaywallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F863FD29AC21C27AAF0FDF67 /* PaywallView.swift */; };
 		6DAE4EEF3E67446862E8F8B0 /* EffectBaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0BF449F41B3BE7B83BDE2A9 /* EffectBaker.swift */; };
 		70FE19103A2CCB5B6A57ED93 /* DualCameraPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ACC2020DE68884461D20C47 /* DualCameraPreviewView.swift */; };
@@ -49,6 +50,7 @@
 		52E1E7E62AD65FBDE8EB997B /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		5EF743BA3D823F9E36185038 /* CaptionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionManager.swift; sourceTree = "<group>"; };
 		73C0D34EC75EABFC06C29140 /* DualShotRecorderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualShotRecorderApp.swift; sourceTree = "<group>"; };
+		74192D0E535B660820505E07 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		79E128FD503C723BDBFDB108 /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
 		853E5C4711226A75E6337CCB /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		8CAD1F282D8215E383B74B96 /* VideoProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoProcessor.swift; sourceTree = "<group>"; };
@@ -85,6 +87,7 @@
 				79E128FD503C723BDBFDB108 /* Localization.swift */,
 				F863FD29AC21C27AAF0FDF67 /* PaywallView.swift */,
 				A060E3C6755A72BE24482C57 /* PresetManager.swift */,
+				74192D0E535B660820505E07 /* PrivacyInfo.xcprivacy */,
 				387286CFB98BC327CCBA8B9F /* Products.storekit */,
 				4D933ED9B31BF08054DDBF90 /* PurchaseManager.swift */,
 				1D85F1C42351CB8CD257BCEB /* RecordingSettingsView.swift */,
@@ -178,6 +181,7 @@
 			files = (
 				9006E2AFC1AD29F634204EBB /* Assets.xcassets in Resources */,
 				BDE37C03D5067218B675026F /* InfoPlist.strings in Resources */,
+				46DF1E1B174A0732E7F72684 /* PrivacyInfo.xcprivacy in Resources */,
 				C5E732C18F819F4CCD38F94D /* Products.storekit in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -233,6 +237,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = DualMirrorRecorder/DualMirrorRecorder.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 21;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -241,7 +246,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.miduo.DualMirrorRecorder;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -251,6 +256,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = DualMirrorRecorder/DualMirrorRecorder.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 21;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -259,7 +265,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.miduo.DualMirrorRecorder;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -298,7 +304,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 21;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_BITCODE = NO;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -359,7 +365,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 21;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

@@ -76,7 +76,7 @@ class VideoStorageManager: ObservableObject {
         let assetDuration = (try? await asset.load(.duration).seconds) ?? 0
         let duration = (assetDuration.isFinite && assetDuration > 0) ? assetDuration : 0
 
-        let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
 
         let thumbnailFileName = "thumb_\(UUID().uuidString).jpg"
         let thumbURL = Self.documentsURL.appendingPathComponent(thumbnailFileName)

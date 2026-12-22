@@ -12,7 +12,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "17"
+    CURRENT_PROJECT_VERSION: "21"
     ENABLE_BITCODE: NO
     CODE_SIGN_STYLE: Automatic
 
@@ -24,6 +24,9 @@ targets:
       - path: DualMirrorRecorder
         excludes:
           - "*.xcassets/*"
+          - "PrivacyInfo.xcprivacy"
+      - path: DualMirrorRecorder/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: DualMirrorRecorder/Assets.xcassets
       - path: DualMirrorRecorder/en.lproj
       - path: DualMirrorRecorder/zh-Hans.lproj
@@ -45,26 +48,40 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         CFBundleLocalizations:
           - en
           - zh-Hans
-        NSCameraUsageDescription: "用于双摄同录与实时美颜拍摄，画面仅在本机处理，不上传。"
-        NSMicrophoneUsageDescription: "用于在录制视频时录入环境声音，仅在需要时访问。"
-        NSPhotoLibraryAddUsageDescription: "用于将录制完成的视频保存到你的相册。"
-        NSSpeechRecognitionUsageDescription: "用于在录制结束后于本机将语音转成字幕并烧入成片，识别全程离线完成，音频不上传。"
+        NSCameraUsageDescription: "Used for dual-camera simultaneous recording and real-time beauty effects. Footage is processed on-device and never uploaded."
+        NSMicrophoneUsageDescription: "Used to capture ambient audio while recording video; accessed only when needed."
+        NSPhotoLibraryAddUsageDescription: "Used to save finished recordings to your photo library."
+        NSSpeechRecognitionUsageDescription: "Used after recording to transcribe speech into captions on-device and burn them into the video. Recognition runs entirely offline; audio is never uploaded."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.miduo.DualMirrorRecorder
         INFOPLIST_FILE: DualMirrorRecorder/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        CURRENT_PROJECT_VERSION: "21"
         DEVELOPMENT_TEAM: ""
     entitlements:
       path: DualMirrorRecorder/DualMirrorRecorder.entitlements
       properties:
         com.apple.developer.applesignin:
           - Default
+
+schemes:
+  DualMirrorRecorder:
+    build:
+      targets:
+        DualMirrorRecorder: all
+    run:
+      config: Debug
+      storeKitConfiguration: DualMirrorRecorder/Products.storekit
+    test:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

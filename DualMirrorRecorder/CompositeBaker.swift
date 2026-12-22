@@ -365,17 +365,33 @@ struct CompositeBaker {
 
     // MARK: - Frame helpers
 
+    /// 把原始（未旋转）像素缓冲转换为直立、原点对齐的 CIImage。
+    ///
+    /// `preferredTransform` 是 AVFoundation 在「左上原点、Y 向下」坐标系里定义的，而
+    /// CIImage 是「左下原点、Y 向上」。直接把 preferredTransform 套到 CIImage 上并不等价，
+    /// 竖屏（90°）素材会整体旋转 180°——预览正常、成片却倒立。这里先换算到 CI 坐标系。
     private static func uprightCIImage(from buffer: CVImageBuffer, transform: CGAffineTransform) -> CIImage? {
         let ci = CIImage(cvPixelBuffer: buffer)
-        guard !transform.isIdentity else {
-            return ci.extent.origin == .zero ? ci : ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
-        }
-        let oriented = ci.transformed(by: transform)
+        let size = ci.extent.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let oriented = transform.isIdentity
+            ? ci
+            : ci.transformed(by: ciSpaceTransform(from: transform, bufferSize: size))
         let origin = oriented.extent.origin
         if origin.x != 0 || origin.y != 0 {
             return oriented.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
         }
         return oriented
+    }
+
+    /// 把 AVFoundation 的 `preferredTransform`（Y 向下）换算为等价的 CIImage 变换（Y 向上）：
+    /// `flipY ∘ preferredTransform ∘ flipY`。
+    static func ciSpaceTransform(from preferred: CGAffineTransform, bufferSize: CGSize) -> CGAffineTransform {
+        let displayRect = CGRect(origin: .zero, size: bufferSize).applying(preferred)
+        let orientedHeight = abs(displayRect.height)
+        let toYDown = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bufferSize.height)
+        let toYUp = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: orientedHeight)
+        return toYDown.concatenating(preferred).concatenating(toYUp)
     }
 
     private static func allocateBuffer(from adapter: AVAssetWriterInputPixelBufferAdaptor) -> CVPixelBuffer? {
@@ -412,6 +428,10 @@ struct CompositeBaker {
         // 翻转到「左上原点」，文本按直觉坐标绘制。
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
+
+        // UIKit 文本绘制只作用于栈顶的 UIGraphics 上下文；不 push 会静默丢弃绘制。
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
 
         // 字幕（底部居中）
         if let seg = captions.first(where: { seconds >= $0.start && seconds < $0.end }), !seg.text.isEmpty {

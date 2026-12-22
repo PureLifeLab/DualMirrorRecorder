@@ -275,11 +275,16 @@ struct EffectBaker {
     // MARK: - Frame processing
 
     /// 把原始（未旋转）像素缓冲转换为直立、原点对齐的 CIImage。
+    /// preferredTransform 定义在 Y 向下的 AVFoundation 坐标系，需换算到 CIImage 的 Y 向上坐标系，
+    /// 否则竖屏素材会被多翻一次、成片倒立 180°。
     private static func uprightCIImage(from buffer: CVImageBuffer, transform: CGAffineTransform) -> CIImage? {
         let ci = CIImage(cvPixelBuffer: buffer)
-        guard !transform.isIdentity else { return ci }
-        let oriented = ci.transformed(by: transform)
-        // 旋转可能把原点推到负值，平移到 (0,0)
+        let size = ci.extent.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let oriented = transform.isIdentity
+            ? ci
+            : ci.transformed(by: CompositeBaker.ciSpaceTransform(from: transform, bufferSize: size))
+        // 旋转可能把原点推到负值或非零值，平移到 (0,0)
         let origin = oriented.extent.origin
         if origin.x != 0 || origin.y != 0 {
             return oriented.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
@@ -326,6 +331,10 @@ struct EffectBaker {
         // CGContext 原点在左下；文本按 UIKit 习惯绘制，翻转到顶部
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
+
+        // UIKit 文本绘制只作用于栈顶的 UIGraphics 上下文；不 push 会静默丢弃绘制。
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
 
         let fontSize = max(18.0, size.width * 0.045)
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)

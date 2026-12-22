@@ -3,6 +3,7 @@ CFBundleDisplayName = "双视相机";
 CFBundleName = "双视相机";
 
 /* 权限描述 */
-NSCameraUsageDescription = "需要访问相机以使用前后双摄同步录制功能，同时采集前置和后置摄像头画面。";
-NSMicrophoneUsageDescription = "需要访问麦克风以录制视频中的音频。";
-NSPhotoLibraryAddUsageDescription = "需要将录制的视频保存到相册。";
+NSCameraUsageDescription = "用于双摄同录与实时美颜拍摄，画面仅在本机处理，不上传。";
+NSMicrophoneUsageDescription = "用于在录制视频时录入环境声音，仅在需要时访问。";
+NSPhotoLibraryAddUsageDescription = "用于将录制完成的视频保存到你的相册。";
+NSSpeechRecognitionUsageDescription = "用于在录制结束后于本机将语音转成字幕并烧入成片，识别全程离线完成，音频不上传。";
