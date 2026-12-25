@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import CoreImage
+import CoreText
 import UIKit
 
 /// Composes two video files (front + back camera) into a single composite video
@@ -144,10 +145,12 @@ class VideoCompositor {
 
             let watermarkLayer = CATextLayer()
             watermarkLayer.string = "DualView"
-            watermarkLayer.font = UIFont.systemFont(ofSize: 16, weight: .medium)
+            // CATextLayer.font expects a CTFont/CGFont; build a CTFont matching the UIFont.
+            let uiFont = UIFont.systemFont(ofSize: 16, weight: .medium)
+            watermarkLayer.font = CTFontCreateWithName(uiFont.fontName as CFString, 16, nil)
             watermarkLayer.fontSize = 16
             watermarkLayer.foregroundColor = UIColor.white.withAlphaComponent(0.4).cgColor
-            watermarkLayer.alignmentMode = .right
+            watermarkLayer.alignmentMode = .natural
             watermarkLayer.contentsScale = 2.0
             let textWidth: CGFloat = 120
             let textHeight: CGFloat = 24
@@ -284,11 +287,18 @@ class VideoCompositor {
 
     /// Calculate transform to fill a target rect (aspect fill + center crop)
     /// Properly handles video orientation by separating rotation from positioning
-    private func fillTransform(naturalSize: CGSize, sourceTransform: CGAffineTransform, actualSize: CGSize, targetRect: CGRect) -> CGAffineTransform {
+    func fillTransform(naturalSize: CGSize, sourceTransform: CGAffineTransform, actualSize: CGSize, targetRect: CGRect) -> CGAffineTransform {
+        // Guard against degenerate sizes: dividing by a zero width/height would
+        // produce a NaN/infinite transform and blank out the composed frame.
+        guard actualSize.width > 0, actualSize.height > 0,
+              targetRect.width > 0, targetRect.height > 0 else {
+            return sourceTransform
+        }
         // Calculate scale to fill target rect (aspect fill)
         let scaleX = targetRect.width / actualSize.width
         let scaleY = targetRect.height / actualSize.height
         let scale = max(scaleX, scaleY)
+        guard scale.isFinite, scale > 0 else { return sourceTransform }
 
         // Compute the scaled actual size
         let scaledWidth = actualSize.width * scale

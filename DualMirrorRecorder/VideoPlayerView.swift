@@ -9,6 +9,8 @@ struct VideoPlayerView: View {
     @State private var showShareSheet = false
     @State private var showDeleteConfirm = false
     @State private var showExportSuccess = false
+    @State private var exportErrorMessage: String?
+    @State private var showExportError = false
     @State private var showPaywall = false
     @State private var loadFailed = false
     @State private var loopObserver: NSObjectProtocol?
@@ -49,7 +51,7 @@ struct VideoPlayerView: View {
             .navigationTitle(video.formattedDate)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItem(placement: .semanticLeading) {
                     Button(action: { dismiss() }) {
                         Image(systemName: "xmark")
                             .foregroundColor(.white)
@@ -79,6 +81,9 @@ struct VideoPlayerView: View {
                 Button(L10n.ok, role: .cancel) {}
             } message: {
                 Text(L10n.exportSuccessMessage)
+            }
+            .alert(exportErrorMessage ?? L10n.exportFailed, isPresented: $showExportError) {
+                Button(L10n.ok, role: .cancel) {}
             }
             .sheet(isPresented: $showShareSheet) {
                 ShareSheet(activityItems: [video.fileURL])
@@ -204,7 +209,13 @@ struct VideoPlayerView: View {
 
     private func exportToPhotos() {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else { return }
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async {
+                    exportErrorMessage = L10n.exportPermissionDenied
+                    showExportError = true
+                }
+                return
+            }
 
             PHPhotoLibrary.shared().performChanges({
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: video.fileURL)
@@ -212,6 +223,10 @@ struct VideoPlayerView: View {
                 DispatchQueue.main.async {
                     if success {
                         showExportSuccess = true
+                    } else {
+                        // Do not surface the raw NSError text; show a localized message.
+                        exportErrorMessage = L10n.exportFailed
+                        showExportError = true
                     }
                 }
             }

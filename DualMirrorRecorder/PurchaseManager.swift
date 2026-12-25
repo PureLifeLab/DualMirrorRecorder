@@ -93,7 +93,7 @@ class PurchaseManager: ObservableObject {
     func purchase() async {
         guard !isLoading else { return }
         guard let product = product else {
-            purchaseError = "Product not available"
+            purchaseError = L10n.productNotAvailable
             return
         }
 
@@ -112,17 +112,17 @@ class PurchaseManager: ObservableObject {
                     await transaction.finish()
                     await checkPurchaseStatus()
                 case .unverified(_, let error):
-                    purchaseError = "交易验证失败: \(error.localizedDescription)"
+                    purchaseError = L10n.purchaseVerificationFailed(error.localizedDescription)
                 }
             case .userCancelled:
                 break
             case .pending:
-                purchaseError = "购买等待审批中"
+                purchaseError = L10n.purchasePendingApproval
             @unknown default:
                 break
             }
         } catch {
-            purchaseError = error.localizedDescription
+            purchaseError = L10n.purchaseFailed
         }
 
         isLoading = false
@@ -130,23 +130,35 @@ class PurchaseManager: ObservableObject {
 
     /// Restore purchases
     func restorePurchases() async {
+        guard !isLoading else { return }
         isLoading = true
         purchaseError = nil
         restoreSuccess = false
+        defer { isLoading = false }
 
         do {
             try await AppStore.sync()
             await checkPurchaseStatus()
-            if isPro {
+            if await hasVerifiedEntitlement() {
                 restoreSuccess = true
             } else {
-                purchaseError = "No previous purchase found"
+                purchaseError = L10n.noPreviousPurchaseFound
             }
         } catch {
-            purchaseError = error.localizedDescription
+            purchaseError = L10n.restoreFailed
         }
+    }
 
-        isLoading = false
+    /// Fresh entitlement check from StoreKit — used to decide whether a restore
+    /// actually found a purchase, rather than trusting the cached `isPro` flag.
+    private func hasVerifiedEntitlement() async -> Bool {
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result,
+                  transaction.productID == Self.productID,
+                  transaction.revocationDate == nil else { continue }
+            return true
+        }
+        return false
     }
 
     // MARK: - Private
@@ -161,7 +173,7 @@ class PurchaseManager: ObservableObject {
                     await loadProduct(retryCount: retryCount - 1)
                     return
                 }
-                storeKitError = "无法加载商品，请检查 StoreKit 配置"
+                storeKitError = L10n.storeKitConfigMissing
             } else {
                 storeKitError = nil
             }
@@ -171,7 +183,7 @@ class PurchaseManager: ObservableObject {
                 await loadProduct(retryCount: retryCount - 1)
                 return
             }
-            storeKitError = "加载商品失败: \(error.localizedDescription)"
+            storeKitError = L10n.loadProductFailed(error.localizedDescription)
             print("Failed to load products: \(error)")
         }
     }

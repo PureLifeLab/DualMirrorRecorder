@@ -15,7 +15,7 @@ enum AspectRatioTemplate: String, CaseIterable, Codable {
     var localizedName: String {
         switch self {
         case .original:
-            return L10n.isChinese ? "原始" : "Original"
+            return L10n.aspectOriginal
         default:
             return rawValue
         }
@@ -34,6 +34,11 @@ enum AspectRatioTemplate: String, CaseIterable, Codable {
 
     /// Calculate crop rect for given video dimensions
     func cropRect(for size: CGSize) -> CGRect {
+        // Degenerate input (e.g. track not loaded yet) — return zero rect instead
+        // of dividing by zero and producing NaN dimensions.
+        guard size.width > 0, size.height > 0 else {
+            return .zero
+        }
         guard let targetRatio = ratio else {
             return CGRect(origin: .zero, size: size)
         }

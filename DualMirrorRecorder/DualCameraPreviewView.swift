@@ -136,7 +136,8 @@ class DualPreviewContainer: UIView {
         addSubview(focusIndicator)
 
         // Watermark layer setup
-        watermarkLayer.contentsScale = UIScreen.main.scale
+        let displayScale = traitCollection.displayScale
+        watermarkLayer.contentsScale = displayScale > 0 ? displayScale : 2.0
         watermarkLayer.alignmentMode = .natural
         watermarkLayer.shadowColor = UIColor.black.cgColor
         watermarkLayer.shadowOffset = CGSize(width: 1, height: 1)

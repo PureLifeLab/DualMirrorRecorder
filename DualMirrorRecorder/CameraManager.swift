@@ -62,6 +62,14 @@ enum VideoBitrate: String, CaseIterable {
     case medium = "Medium"
     case low = "Low"
 
+    var localizedName: String {
+        switch self {
+        case .high: return L10n.bitrateHigh
+        case .medium: return L10n.bitrateMedium
+        case .low: return L10n.bitrateLow
+        }
+    }
+
     var bitrate: Int {
         switch self {
         case .high: return 20_000_000
@@ -86,6 +94,9 @@ class CameraManager: NSObject, ObservableObject {
     @Published var freeLimitReached: Bool = false   // Triggers paywall after free trial ends
     @Published var flashEnabled = false
     @Published var cameraError: String?
+    /// Transient message for background export / save-to-album failures.
+    /// Shown as an alert so it never blocks the camera with the full-screen error overlay.
+    @Published var exportMessage: String?
     @Published var isCameraConfigured = false
     @Published var isReady = false
     @Published var currentLayout: RecordingLayout = .pictureInPicture
@@ -712,8 +723,10 @@ class CameraManager: NSObject, ObservableObject {
                 os_log("[Startup] session.startRunning() done", log: startupLog, type: .info)
 
             } catch {
+                print("Camera setup failed: \(error)")
+                os_log("[Startup] camera setup failed: %{public}@", log: startupLog, type: .error, String(describing: error))
                 DispatchQueue.main.async {
-                    self.cameraError = "Camera setup failed: \(error.localizedDescription)"
+                    self.cameraError = L10n.cameraSetupFailed
                 }
             }
         }
@@ -1095,19 +1108,31 @@ class CameraManager: NSObject, ObservableObject {
 
     // MARK: - Pinch to Zoom
 
-    private var lastZoomFactor: CGFloat = 1.0
+    /// Running zoom factor. Only touched on `sessionQueue` so pinch updates,
+    /// zoomEnd and cleanUp never race each other.
+    private var currentZoomFactor: CGFloat = 1.0
 
-    /// Zoom the main (back) camera by a given factor relative to last zoom
+    /// Clamp a requested zoom factor into the device-supported range [1, max].
+    /// Pure helper so the clamping rule can be unit-tested without a camera.
+    nonisolated static func clampZoom(_ value: CGFloat, max maxZoom: CGFloat) -> CGFloat {
+        let upper = max(1.0, maxZoom)
+        guard value.isFinite else { return 1.0 }
+        return max(1.0, min(value, upper))
+    }
+
+    /// Zoom the main (back) camera by a given multiplier relative to the current zoom.
     func zoom(factor: CGFloat) {
         guard let device = physicalBackCamera ?? frontCamera else { return }
-        let currentZoom = lastZoomFactor
+        guard factor.isFinite, factor > 0 else { return }
         sessionQueue.async {
             do {
                 try device.lockForConfiguration()
-                let minZoom: CGFloat = 1.0
                 let maxZoom: CGFloat = min(device.activeFormat.videoMaxZoomFactor, 10.0)
-                let newFactor = max(minZoom, min(currentZoom * factor, maxZoom))
+                // Base on the factor we last applied (tracked here on sessionQueue),
+                // not on a main-thread snapshot, so rapid pinch events don't compound.
+                let newFactor = Self.clampZoom(self.currentZoomFactor * factor, max: maxZoom)
                 device.videoZoomFactor = newFactor
+                self.currentZoomFactor = newFactor
                 device.unlockForConfiguration()
             } catch {
                 print("Failed to zoom: \(error)")
@@ -1115,11 +1140,10 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// Call when pinch gesture ends to save current zoom level
-    func zoomEnd() {
-        guard let device = physicalBackCamera ?? frontCamera else { return }
-        lastZoomFactor = device.videoZoomFactor
-    }
+    /// Call when pinch gesture ends. The final zoom level is already stored on
+    /// `sessionQueue` by `zoom(factor:)`, so nothing needs to be read from the
+    /// device on the main thread here.
+    func zoomEnd() {}
 
     func cleanUp() {
         if isRecording {
@@ -1138,9 +1162,15 @@ class CameraManager: NSObject, ObservableObject {
         let sessionQueue = self.sessionQueue
         sessionQueue.async {
             session?.stopRunning()
+            self.currentZoomFactor = 1.0
         }
 
         beautyVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        // Drop stale face/anchor/segmentation state so a restarted session does
+        // not reuse the previous camera's mask or landmarks.
+        videoProcessingQueue.async {
+            self.beautyFilterManager.resetFaceTracking()
+        }
         frontPreviewLayer?.removeFromSuperlayer()
         backPreviewLayer?.removeFromSuperlayer()
         pipCameraPreviewLayer?.removeFromSuperlayer()
@@ -1193,7 +1223,6 @@ class CameraManager: NSObject, ObservableObject {
         isCameraConfigured = false
         isReady = false
         flashEnabled = false
-        lastZoomFactor = 1.0
     }
 
     func formatDuration(_ seconds: Int) -> String {
@@ -1268,7 +1297,8 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
 
             if self.pendingRecordingCount <= 0 {
                 if let effectiveError = effectiveError {
-                    self.cameraError = "录制失败: \(effectiveError.localizedDescription)"
+                    print("Recording failed: \(effectiveError)")
+                    self.cameraError = L10n.recordingFailed
                 }
                 self.handleAllRecordingsCompleted()
             }
@@ -1708,16 +1738,28 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
             await VideoStorageManager.shared.registerVideoAsync(url: url)
         }
 
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else { return }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in
+                    self?.exportMessage = L10n.saveToAlbumPermissionDenied
+                }
+                return
+            }
 
             PHPhotoLibrary.shared().performChanges({
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             }) { success, error in
                 if let error = error {
                     print("Save error: \(error)")
+                    Task { @MainActor in
+                        self?.exportMessage = L10n.exportFailed
+                    }
                 } else if success {
                     print("Video saved: \(url.lastPathComponent)")
+                } else {
+                    Task { @MainActor in
+                        self?.exportMessage = L10n.exportFailed
+                    }
                 }
             }
         }

@@ -46,7 +46,7 @@ enum CaptionError: Error, LocalizedError {
         case .recognizerUnavailable:   return L10n.captionsNotSupported
         case .onDeviceUnsupported:     return L10n.captionsNotSupported
         case .noSpeech:                return L10n.captionsEmpty
-        case .timedOut:                return L10n.isChinese ? "字幕识别超时" : "Caption recognition timed out"
+        case .timedOut:                return L10n.captionsTimedOut
         }
     }
 }

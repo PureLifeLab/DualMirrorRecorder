@@ -11,10 +11,10 @@ enum WatermarkPosition: String, CaseIterable, Codable {
 
     var localizedName: String {
         switch self {
-        case .topLeft: return L10n.isChinese ? "左上" : "Top Left"
-        case .topRight: return L10n.isChinese ? "右上" : "Top Right"
-        case .bottomLeft: return L10n.isChinese ? "左下" : "Bottom Left"
-        case .bottomRight: return L10n.isChinese ? "右下" : "Bottom Right"
+        case .topLeft: return L10n.watermarkTopLeft
+        case .topRight: return L10n.watermarkTopRight
+        case .bottomLeft: return L10n.watermarkBottomLeft
+        case .bottomRight: return L10n.watermarkBottomRight
         }
     }
 }
@@ -25,6 +25,7 @@ class WatermarkRenderer {
     // MARK: - Preview Watermark Layer
 
     /// Create a CATextLayer for real-time preview watermark
+    @MainActor
     static func createPreviewWatermarkLayer(
         text: String,
         showTime: Bool,
@@ -41,7 +42,7 @@ class WatermarkRenderer {
         layer.shadowOffset = CGSize(width: 1, height: 1)
         layer.shadowOpacity = 0.7
         layer.shadowRadius = 2
-        layer.contentsScale = UIScreen.main.scale
+        layer.contentsScale = Self.currentDisplayScale()
         layer.alignmentMode = .natural
 
         let textSize = estimateTextSize(displayText, fontSize: 14)
@@ -118,7 +119,7 @@ class WatermarkRenderer {
         // 仅 90/270 度旋转（a 与 d 均为 0）时才交换宽高得到竖屏渲染尺寸
         let isPortrait = transform.a == 0 && transform.d == 0
         let renderSize = isPortrait ? CGSize(width: videoSize.height, height: videoSize.width) : videoSize
-        let screenScale = await MainActor.run { UIScreen.main.scale }
+        let screenScale = await MainActor.run { Self.currentDisplayScale() }
 
         // Create text layer for watermark
         let displayText = buildDisplayText(text: text, showTime: showTime, recordingStartTime: recordingStartTime)
@@ -182,6 +183,14 @@ class WatermarkRenderer {
     }
 
     // MARK: - Helpers
+
+    /// Current screen scale without the deprecated `UIScreen.main`. Falls back to
+    /// 2.0 when the trait collection isn't resolved (e.g. off-screen contexts).
+    @MainActor
+    private static func currentDisplayScale() -> CGFloat {
+        let scale = UITraitCollection.current.displayScale
+        return scale > 0 ? scale : 2.0
+    }
 
     /// Build display text for watermark (used by both preview and video export)
     static func buildDisplayText(text: String, showTime: Bool, recordingStartTime: Date? = nil) -> String {

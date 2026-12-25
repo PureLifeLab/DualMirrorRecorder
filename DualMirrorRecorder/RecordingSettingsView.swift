@@ -42,7 +42,7 @@ struct RecordingSettingsView: View {
             .navigationTitle(L10n.settings)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .semanticTrailing) {
                     Button(L10n.done) {
                         applyLocalChanges()
                         dismiss()
@@ -451,15 +451,15 @@ struct RecordingSettingsView: View {
 
                 Toggle(L10n.showTime, isOn: $localShowTimeWatermark)
 
-                Picker(L10n.isChinese ? "位置" : "Position", selection: $localWatermarkPosition) {
-                    Text("Top Left").tag(WatermarkPosition.topLeft)
-                    Text("Top Right").tag(WatermarkPosition.topRight)
-                    Text("Bottom Left").tag(WatermarkPosition.bottomLeft)
-                    Text("Bottom Right").tag(WatermarkPosition.bottomRight)
+                Picker(L10n.watermarkPosition, selection: $localWatermarkPosition) {
+                    Text(WatermarkPosition.topLeft.localizedName).tag(WatermarkPosition.topLeft)
+                    Text(WatermarkPosition.topRight.localizedName).tag(WatermarkPosition.topRight)
+                    Text(WatermarkPosition.bottomLeft.localizedName).tag(WatermarkPosition.bottomLeft)
+                    Text(WatermarkPosition.bottomRight.localizedName).tag(WatermarkPosition.bottomRight)
                 }
             }
         } header: {
-            Label(L10n.isChinese ? "水印" : "Watermark", systemImage: "text.badge.plus")
+            Label(L10n.watermarkSectionTitle, systemImage: "text.badge.plus")
         }
     }
 
@@ -468,7 +468,7 @@ struct RecordingSettingsView: View {
     private var videoSection: some View {
         Section {
             // Aspect Ratio
-            Picker(L10n.isChinese ? "画幅" : "Aspect Ratio", selection: $cameraManager.currentAspectRatio) {
+            Picker(L10n.aspectRatio, selection: $cameraManager.currentAspectRatio) {
                 ForEach(AspectRatioTemplate.allCases, id: \.self) { template in
                     Text(template.localizedName).tag(template)
                 }
@@ -544,14 +544,14 @@ struct RecordingSettingsView: View {
             if purchaseManager.isPro {
                 Picker(L10n.bitrate, selection: $cameraManager.settings.bitrate) {
                     ForEach(VideoBitrate.allCases, id: \.self) { bitrate in
-                        Text(bitrate.rawValue).tag(bitrate)
+                        Text(bitrate.localizedName).tag(bitrate)
                     }
                 }
             } else {
                 HStack {
                     Text(L10n.bitrate)
                     Spacer()
-                    Text(L10n.isChinese ? "中等" : "Medium")
+                    Text(L10n.bitrateMedium)
                         .foregroundColor(.secondary)
                     Image(systemName: "lock.fill")
                         .foregroundColor(.orange)

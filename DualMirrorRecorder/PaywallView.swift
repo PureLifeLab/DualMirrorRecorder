@@ -22,6 +22,7 @@ struct PaywallView: View {
                         buttonsSection
                         trustSection
                         restoreSection
+                        legalSection
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
@@ -34,7 +35,7 @@ struct PaywallView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .semanticTrailing) {
                     Button(action: { dismiss() }) {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundColor(.gray)
@@ -227,18 +228,42 @@ struct PaywallView: View {
         .disabled(purchaseManager.isLoading)
     }
 
+    // MARK: - Legal Links
+
+    /// Required legal links on the paywall (Guideline 3.1.2): privacy policy,
+    /// terms of use (EULA) and support. No force-unwrap; if a URL is malformed
+    /// the link is simply omitted.
+    private var legalSection: some View {
+        HStack(spacing: 16) {
+            if let url = LegalLinks.privacyPolicy {
+                Link(L10n.privacyPolicy, destination: url)
+            }
+            if let url = LegalLinks.termsOfUse {
+                Link(L10n.termsOfUse, destination: url)
+            }
+            if let url = LegalLinks.support {
+                Link(L10n.support, destination: url)
+            }
+        }
+        .font(.caption2)
+        .foregroundColor(.gray)
+        .padding(.top, 4)
+    }
+
+    private enum LegalLinks {
+        static let privacyPolicy = URL(string: "https://purelifelab.github.io/DualMirrorRecorder/privacy-policy.html")
+        static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")
+        static let support = URL(string: "https://purelifelab.github.io/DualMirrorRecorder/privacy-policy.html")
+    }
+
     // MARK: - Price Badge
 
     /// Neutral, evergreen banner — no hardcoded "original price", exchange rates
     /// or fake discounts. The displayed price always comes from StoreKit.
     private enum PriceBadge {
-        static var bannerTitle: String {
-            L10n.isChinese ? "✨ Pro 终身升级" : "✨ Pro Lifetime Upgrade"
-        }
+        static var bannerTitle: String { L10n.proLifetimeBannerTitle }
 
-        static var bannerSubtitle: String {
-            L10n.isChinese ? "一次购买，永久使用全部功能" : "One purchase, permanent access to all features"
-        }
+        static var bannerSubtitle: String { L10n.proLifetimeBannerSubtitle }
 
         static var colors: [Color] { [.yellow, .orange] }
     }

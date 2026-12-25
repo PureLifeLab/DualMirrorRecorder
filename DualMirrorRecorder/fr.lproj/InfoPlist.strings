@@ -1,0 +1,9 @@
+/* Français app name */
+CFBundleDisplayName = "DualView Camera";
+CFBundleName = "DualView Camera";
+
+/* Permission descriptions */
+NSCameraUsageDescription = "Utilisé pour l'enregistrement simultané avec les deux caméras et les effets de beauté en temps réel. L'image est traitée uniquement sur l'appareil et n'est jamais envoyée.";
+NSMicrophoneUsageDescription = "Utilisé pour capter le son ambiant pendant l'enregistrement vidéo ; l'accès n'a lieu qu'en cas de besoin.";
+NSPhotoLibraryAddUsageDescription = "Utilisé pour enregistrer les vidéos finalisées dans votre photothèque.";
+NSSpeechRecognitionUsageDescription = "Utilisé après l'enregistrement pour convertir la parole en sous-titres sur l'appareil et les incruster dans la vidéo. La reconnaissance est entièrement hors ligne ; l'audio n'est jamais envoyé.";

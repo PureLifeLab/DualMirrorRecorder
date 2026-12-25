@@ -18,21 +18,19 @@ struct GalleryView: View {
                     videoGridView
                 }
             }
-            .navigationTitle(L10n.isChinese ? "我的视频" : "My Videos")
+            .navigationTitle(L10n.myVideos)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItem(placement: .semanticLeading) {
                     Button(action: { dismiss() }) {
                         Image(systemName: "xmark")
                             .foregroundColor(.white)
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .semanticTrailing) {
                     if !storageManager.videos.isEmpty {
                         Button(action: { isSelecting.toggle(); selectedIds.removeAll() }) {
-                            Text(isSelecting
-                                ? (L10n.isChinese ? "取消" : "Cancel")
-                                : (L10n.isChinese ? "选择" : "Select"))
+                            Text(isSelecting ? L10n.cancel : L10n.select)
                                 .font(.body)
                         }
                     }
@@ -41,18 +39,15 @@ struct GalleryView: View {
             .sheet(item: $selectedVideo) { video in
                 VideoPlayerView(video: video)
             }
-            .alert(L10n.isChinese ? "确认删除" : "Confirm Delete", isPresented: $showDeleteConfirm) {
-                Button(L10n.isChinese ? "删除" : "Delete", role: .destructive) {
+            .alert(L10n.confirmDelete, isPresented: $showDeleteConfirm) {
+                Button(L10n.delete, role: .destructive) {
                     storageManager.deleteMultiple(ids: selectedIds)
                     selectedIds.removeAll()
                     isSelecting = false
                 }
-                Button(L10n.isChinese ? "取消" : "Cancel", role: .cancel) {}
+                Button(L10n.cancel, role: .cancel) {}
             } message: {
-                let count = selectedIds.count
-                Text(L10n.isChinese
-                    ? "确定删除选中的 \(count) 个视频？此操作不可撤销。"
-                    : "Delete \(count) selected video(s)? This cannot be undone.")
+                Text(L10n.deleteSelectedMessage(selectedIds.count))
             }
         }
         .preferredColorScheme(.dark)
@@ -68,10 +63,10 @@ struct GalleryView: View {
             Image(systemName: "video.slash")
                 .font(.system(size: 48))
                 .foregroundColor(.gray)
-            Text(L10n.isChinese ? "还没有录制视频" : "No videos recorded yet")
+            Text(L10n.noVideosRecorded)
                 .foregroundColor(.gray)
                 .font(.headline)
-            Text(L10n.isChinese ? "录制的视频将显示在这里" : "Recorded videos will appear here")
+            Text(L10n.recordedVideosAppearHere)
                 .foregroundColor(.gray.opacity(0.7))
                 .font(.subheadline)
         }
@@ -83,14 +78,14 @@ struct GalleryView: View {
         VStack(spacing: 0) {
             // Storage info
             HStack {
-                Text(L10n.isChinese ? "已用空间: " : "Storage: ")
+                Text(L10n.storageUsed)
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Text(storageManager.formattedTotalStorage)
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
-                Text("\(storageManager.videos.count) " + (L10n.isChinese ? "个视频" : "videos"))
+                Text(L10n.videoCount(storageManager.videos.count))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -136,9 +131,7 @@ struct GalleryView: View {
             Button(action: { showDeleteConfirm = true }) {
                 HStack {
                     Image(systemName: "trash")
-                    Text(L10n.isChinese
-                        ? "删除 (\(selectedIds.count))"
-                        : "Delete (\(selectedIds.count))")
+                    Text(L10n.deleteWithCount(selectedIds.count))
                 }
                 .foregroundColor(.red)
                 .padding(.vertical, 12)

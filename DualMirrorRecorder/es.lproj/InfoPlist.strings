@@ -1,0 +1,9 @@
+/* Español app name */
+CFBundleDisplayName = "DualView Camera";
+CFBundleName = "DualView Camera";
+
+/* Permission descriptions */
+NSCameraUsageDescription = "Se usa para grabar simultáneamente con ambas cámaras y aplicar efectos de belleza en tiempo real. La imagen se procesa solo en el dispositivo y nunca se sube.";
+NSMicrophoneUsageDescription = "Se usa para capturar el sonido ambiente mientras grabas vídeo; solo se accede cuando es necesario.";
+NSPhotoLibraryAddUsageDescription = "Se usa para guardar las grabaciones terminadas en tu fototeca.";
+NSSpeechRecognitionUsageDescription = "Se usa después de grabar para convertir el habla en subtítulos en el dispositivo e incrustarlos en el vídeo. El reconocimiento es totalmente sin conexión; el audio nunca se sube.";

@@ -1,0 +1,9 @@
+/* 日本語 app name */
+CFBundleDisplayName = "DualView Camera";
+CFBundleName = "DualView Camera";
+
+/* Permission descriptions */
+NSCameraUsageDescription = "2つのカメラでの同時録画とリアルタイム美肌効果に使用します。映像は端末内でのみ処理され、アップロードされることはありません。";
+NSMicrophoneUsageDescription = "動画撮影中に周囲の音を録音するために使用します。必要なときのみアクセスします。";
+NSPhotoLibraryAddUsageDescription = "録画した動画を写真ライブラリに保存するために使用します。";
+NSSpeechRecognitionUsageDescription = "撮影後に端末内で音声を字幕に変換し、動画に焼き込むために使用します。認識はすべてオフラインで行われ、音声がアップロードされることはありません。";

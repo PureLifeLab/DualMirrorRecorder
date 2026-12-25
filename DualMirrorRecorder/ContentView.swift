@@ -145,6 +145,12 @@ struct ContentView: View {
         .sheet(isPresented: $showPaywall) {
             PaywallView()
         }
+        .alert(cameraManager.exportMessage ?? L10n.exportFailed, isPresented: Binding(
+            get: { cameraManager.exportMessage != nil },
+            set: { if !$0 { cameraManager.exportMessage = nil } }
+        )) {
+            Button(L10n.ok, role: .cancel) {}
+        }
     }
 
     // MARK: - Error Overlay
@@ -302,7 +308,7 @@ struct ContentView: View {
                         }
                         .disabled(!cameraManager.supportsPauseResume)
                         .opacity(cameraManager.supportsPauseResume ? 1 : 0.4)
-                        .help(cameraManager.supportsPauseResume ? "" : "暂停录制需要 iOS 18 或更高版本")
+                        .help(cameraManager.supportsPauseResume ? "" : L10n.pauseRequiresIOS18)
                     }
 
                     // Record / Stop button

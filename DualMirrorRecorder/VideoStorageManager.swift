@@ -98,6 +98,7 @@ class VideoStorageManager: ObservableObject {
     }
 
     /// Delete a video and its metadata
+    @MainActor
     func delete(id: String) {
         guard let record = videos.first(where: { $0.id == id }) else { return }
 
@@ -115,6 +116,7 @@ class VideoStorageManager: ObservableObject {
     }
 
     /// Delete multiple videos
+    @MainActor
     func deleteMultiple(ids: Set<String>) {
         for id in ids {
             delete(id: id)
@@ -139,6 +141,7 @@ class VideoStorageManager: ObservableObject {
     }
 
     /// Clean up records for deleted files，并顺带删除失去记录的孤儿缩略图。
+    @MainActor
     func cleanUpOrphanedRecords() {
         let removedIDs = videos.filter { !videoExists($0) }.map { $0.id }
         if !removedIDs.isEmpty {
