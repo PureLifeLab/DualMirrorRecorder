@@ -249,6 +249,330 @@ final class CoreLogicTests: XCTestCase {
         XCTAssertGreaterThan(VideoBitrate.high.bitrate, VideoBitrate.medium.bitrate)
         XCTAssertGreaterThan(VideoBitrate.medium.bitrate, VideoBitrate.low.bitrate)
     }
+
+    // MARK: - CompositeBaker.OverlayFrameSequencer
+
+    /// 以 1/30 秒为步进构造人像帧读取闭包，返回 (frameID, next 调用次数计数器)。
+    private func makeOverlayFeed(
+        count: Int,
+        startTick: Int64 = 0,
+        stepTick: Int64 = 1
+    ) -> (next: () -> (frame: Int, pts: CMTime)?, calls: () -> Int) {
+        var index = 0
+        var calls = 0
+        let next: () -> (frame: Int, pts: CMTime)? = {
+            calls += 1
+            guard index < count else { return nil }
+            let frame = index
+            let tick = startTick + Int64(index) * stepTick
+            index += 1
+            return (frame: frame, pts: CMTime(value: tick, timescale: 30))
+        }
+        return (next, { calls })
+    }
+
+    private func mainTime(_ tick: Int64) -> CMTime {
+        CMTime(value: tick, timescale: 30)
+    }
+
+    /// 回归：主/副同为 30fps 时，人像必须逐帧推进，不得定格在某一帧。
+    func testOverlaySequencerAdvancesEveryMainFrame() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        let feed = makeOverlayFeed(count: 30)
+        var held: [Int?] = []
+        for i in 0..<8 {
+            seq.advance(mainTime: mainTime(Int64(i)), next: feed.next)
+            held.append(seq.held?.frame)
+        }
+        XCTAssertEqual(held, [0, 1, 2, 3, 4, 5, 6, 7])
+    }
+
+    /// 副路帧率高于主路（60fps vs 30fps）：每次主帧推进应取不晚于主时间的最近一帧（丢帧但不定格）。
+    func testOverlaySequencerDropsFramesWhenOverlayIsFaster() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        // 60fps：帧号 k 的 PTS = (k/60)s = k/2 个 1/30 tick；用 timescale 60 构造。
+        var index = 0
+        let count = 40
+        let next: () -> (frame: Int, pts: CMTime)? = {
+            guard index < count else { return nil }
+            defer { index += 1 }
+            return (frame: index, pts: CMTime(value: Int64(index), timescale: 60))
+        }
+        var held: [Int?] = []
+        for i in 0..<4 {
+            seq.advance(mainTime: mainTime(Int64(i)), next: next)
+            held.append(seq.held?.frame)
+        }
+        XCTAssertEqual(held, [0, 2, 4, 6])
+    }
+
+    /// 副路帧率低于主路（15fps vs 30fps）：主帧间应保持上一帧，新帧到点后切换。
+    func testOverlaySequencerHoldsFrameWhenOverlayIsSlower() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        // 15fps：帧号 k 的 PTS = (k/15)s = 2k 个 1/30 tick。
+        var index = 0
+        let count = 10
+        let next: () -> (frame: Int, pts: CMTime)? = {
+            guard index < count else { return nil }
+            defer { index += 1 }
+            return (frame: index, pts: CMTime(value: Int64(2 * index), timescale: 30))
+        }
+        var held: [Int?] = []
+        for i in 0..<5 {
+            seq.advance(mainTime: mainTime(Int64(i)), next: next)
+            held.append(seq.held?.frame)
+        }
+        XCTAssertEqual(held, [0, 0, 1, 1, 2])
+    }
+
+    /// 两路文件起始 PTS 不同（人像首帧 PTS 晚 5 tick）：归一化后仍应逐帧对齐，而非长时间停在首帧。
+    func testOverlaySequencerNormalizesStartOffset() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        let feed = makeOverlayFeed(count: 10, startTick: 5)
+        var held: [Int?] = []
+        for i in 0..<4 {
+            seq.advance(mainTime: mainTime(Int64(i)), next: feed.next)
+            held.append(seq.held?.frame)
+        }
+        XCTAssertEqual(held, [0, 1, 2, 3])
+    }
+
+    /// 人像帧耗尽后保持最后一帧，且不再反复调用 next 拉取。
+    func testOverlaySequencerHoldsLastFrameAfterExhaustion() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        let feed = makeOverlayFeed(count: 3)
+        var held: [Int?] = []
+        for i in 0..<8 {
+            seq.advance(mainTime: mainTime(Int64(i)), next: feed.next)
+            held.append(seq.held?.frame)
+        }
+        XCTAssertEqual(held, [0, 1, 2, 2, 2, 2, 2, 2])
+        // 3 次成功读取 + 1 次返回 nil 的耗尽探测，此后不应再调用。
+        XCTAssertEqual(feed.calls(), 4)
+    }
+
+    /// 主画面时间前跳（如暂停/恢复后的 PTS 间断）：应一次追到不晚于当前主时间的最近帧。
+    func testOverlaySequencerCatchesUpAfterMainTimeJump() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        let feed = makeOverlayFeed(count: 30)
+        seq.advance(mainTime: mainTime(0), next: feed.next)
+        XCTAssertEqual(seq.held?.frame, 0)
+        seq.advance(mainTime: mainTime(9), next: feed.next)
+        XCTAssertEqual(seq.held?.frame, 9)
+        seq.advance(mainTime: mainTime(10), next: feed.next)
+        XCTAssertEqual(seq.held?.frame, 10)
+    }
+
+    /// 人像一路没有任何可解码帧时不崩溃，held 保持 nil（成片退化为仅主画面）。
+    func testOverlaySequencerHandlesEmptyOverlay() {
+        var seq = CompositeBaker.OverlayFrameSequencer<Int>()
+        var calls = 0
+        let next: () -> (frame: Int, pts: CMTime)? = {
+            calls += 1
+            return nil
+        }
+        for i in 0..<5 {
+            seq.advance(mainTime: mainTime(Int64(i)), next: next)
+            XCTAssertNil(seq.held?.frame)
+        }
+        XCTAssertEqual(calls, 1)
+    }
+
+    // MARK: - CompositeBaker.compose 端到端（两路人像不得定格）
+
+    /// 合成素材写入状态（跨 requestMediaDataWhenReady 回调共享）。
+    private final class SyntheticWriterState: @unchecked Sendable {
+        var index = 0
+        var failed = false
+        var failureReason = ""
+    }
+
+    /// 生成一条纯灰逐帧变化的 H.264 小视频，帧 k 的灰度由 grayForFrame(k) 决定。
+    private func makeSyntheticVideo(
+        at url: URL,
+        width: Int = 160,
+        height: Int = 90,
+        frameCount: Int = 30,
+        fps: Int32 = 30,
+        grayForFrame: @escaping (Int) -> UInt8
+    ) throws {
+        try? FileManager.default.removeItem(at: url)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 800_000,
+                AVVideoMaxKeyFrameIntervalKey: 1
+            ]
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        input.expectsMediaDataInRealTime = false
+        let bufferAttrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input, sourcePixelBufferAttributes: bufferAttrs
+        )
+        XCTAssertTrue(writer.canAdd(input))
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let state = SyntheticWriterState()
+        let queue = DispatchQueue(label: "test.synthetic.video")
+        let done = DispatchSemaphore(value: 0)
+        input.requestMediaDataWhenReady(on: queue) {
+            while input.isReadyForMoreMediaData, state.index < frameCount, !state.failed {
+                let g = grayForFrame(state.index)
+                var pb: CVPixelBuffer?
+                let status = CVPixelBufferCreate(
+                    kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                    [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb
+                )
+                guard status == kCVReturnSuccess, let buffer = pb else {
+                    state.failed = true
+                    state.failureReason = "CVPixelBufferCreate status=\(status)"
+                    break
+                }
+                CVPixelBufferLockBaseAddress(buffer, [])
+                guard let base = CVPixelBufferGetBaseAddress(buffer) else {
+                    CVPixelBufferUnlockBaseAddress(buffer, [])
+                    state.failed = true
+                    state.failureReason = "CVPixelBufferGetBaseAddress 为 nil"
+                    break
+                }
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+                let ptr = base.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let o = y * bytesPerRow + x * 4
+                        ptr[o] = g; ptr[o + 1] = g; ptr[o + 2] = g; ptr[o + 3] = 255
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                let pts = CMTime(value: Int64(state.index), timescale: fps)
+                if !adaptor.append(buffer, withPresentationTime: pts) {
+                    state.failed = true
+                    state.failureReason = "append 失败 index=\(state.index) writer.status=\(writer.status.rawValue) err=\(String(describing: writer.error))"
+                    break
+                }
+                state.index += 1
+            }
+            if state.index >= frameCount || state.failed {
+                input.markAsFinished()
+                done.signal()
+            }
+        }
+
+        XCTAssertEqual(done.wait(timeout: .now() + 30), .success, "写入测试素材超时")
+        XCTAssertFalse(state.failed, "写入测试素材失败：\(state.failureReason)")
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        XCTAssertEqual(finished.wait(timeout: .now() + 30), .success, "结束测试素材写入超时")
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
+    }
+
+    /// 读取 CGImage 中 (centerX, centerY) 附近 5×5 区域的平均亮度（0–255）。
+    private func meanGray(of image: CGImage, centerX: Int, centerY: Int) -> Double {
+        let w = image.width
+        let h = image.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        buf.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(
+                data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w * 4, space: colorSpace, bitmapInfo: info
+            ) else { return }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        var sum = 0.0
+        var n = 0.0
+        for dy in -2...2 {
+            for dx in -2...2 {
+                let x = min(max(centerX + dx, 0), w - 1)
+                let y = min(max(centerY + dy, 0), h - 1)
+                let o = (y * w + x) * 4
+                sum += (Double(buf[o]) + Double(buf[o + 1]) + Double(buf[o + 2])) / 3.0
+                n += 1
+            }
+        }
+        return sum / n
+    }
+
+    /// 端到端回归：左右分屏合成后，左半（主画面）与右半（人像）都必须随帧变化。
+    /// 修复前人像定格在第 2 帧，右半亮度恒定，本用例会失败。
+    func testCompositeComposeAdvancesBothStreams() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("composite-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mainURL = dir.appendingPathComponent("main.mov")
+        let overlayURL = dir.appendingPathComponent("overlay.mov")
+        let outputURL = dir.appendingPathComponent("out.mp4")
+
+        let frameCount = 30
+        // 主画面 20 → 223 递增；人像 230 → 27 递减。两路都逐帧变化且方向相反，便于分辨。
+        try makeSyntheticVideo(at: mainURL, frameCount: frameCount) { UInt8(clamping: 20 + 7 * $0) }
+        try makeSyntheticVideo(at: overlayURL, frameCount: frameCount) { UInt8(clamping: 230 - 7 * $0) }
+
+        let out = try await CompositeBaker.compose(
+            mainURL: mainURL,
+            overlayURL: overlayURL,
+            layout: .splitHorizontal,
+            outputSize: CGSize(width: 320, height: 180),
+            settings: BeautyFilterManager.Settings(),
+            applyEffects: false,
+            captions: [],
+            watermark: nil,
+            showBranding: false,
+            outputURL: outputURL,
+            progress: { _ in }
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
+
+        let asset = AVURLAsset(url: out)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 1.0, accuracy: 0.15, "成片时长应约 1s")
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+
+        let sampledFrames = [3, 10, 18, 25]
+        var leftValues: [Double] = []
+        var rightValues: [Double] = []
+        for k in sampledFrames {
+            // 落在第 k 帧正中的时刻：(k + 0.5) / 30 s
+            let t = CMTime(value: Int64(k) * 2 + 1, timescale: 60)
+            let (image, actual) = try await generator.image(at: t)
+            let actualFrame = min(frameCount - 1, max(0, Int((actual.seconds * 30).rounded())))
+            let w = image.width
+            let h = image.height
+            let left = meanGray(of: image, centerX: w / 4, centerY: h / 2)
+            let right = meanGray(of: image, centerX: w * 3 / 4, centerY: h / 2)
+            leftValues.append(left)
+            rightValues.append(right)
+
+            let expectedMain = Double(20 + 7 * actualFrame)
+            let expectedOverlay = Double(230 - 7 * actualFrame)
+            // H.264 编解码与渲染管线的色彩空间往返会带来系统性偏亮（实测最大 ~22），用宽容差；
+            // 若人像定格，偏差会达到 50 以上（固定在第 2 帧 223 附近），仍会被拦下。
+            XCTAssertEqual(left, expectedMain, accuracy: 30, "第 \(actualFrame) 帧左半（主画面）亮度不符")
+            XCTAssertEqual(right, expectedOverlay, accuracy: 30, "第 \(actualFrame) 帧右半（人像）亮度不符：疑定格")
+        }
+        for i in 1..<sampledFrames.count {
+            XCTAssertGreaterThan(leftValues[i], leftValues[i - 1] + 20, "左半主画面应随帧变化")
+            XCTAssertLessThan(rightValues[i], rightValues[i - 1] - 20, "右半人像应随帧变化（回归：旧实现定格）")
+        }
+    }
 }
 
 private extension CGAffineTransform {

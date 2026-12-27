@@ -537,6 +537,34 @@ struct CompositeBaker {
         return beauty.isWarmedUp
     }
 
+    /// 人像（overlay）帧对齐状态机：维护「当前持有帧 + 单帧前瞻」，按主画面时间轴推进。
+    /// 两路帧率不同时取「不晚于主画面当前时刻的最近一帧」；时间按各自首帧 PTS 归一化后比较，
+    /// 消除两路文件起始偏移。抽成纯逻辑结构以便单测覆盖，防止前瞻帧被重复返回导致人像定格。
+    /// 仅由合成视频串行队列访问，非线程安全。
+    struct OverlayFrameSequencer<Frame> {
+        private(set) var held: (frame: Frame, pts: CMTime)?
+        private var lookAhead: (frame: Frame, pts: CMTime)?
+        private var firstOverlayPTS: CMTime?
+        private var exhausted = false
+
+        /// 喂入主画面当前时间（相对主画面首帧），按需通过 `next` 拉取后续人像帧。
+        /// `next` 每返回一帧就会被消费一次；返回 nil 表示人像帧已读完，此后保持最后一帧不再拉取。
+        mutating func advance(mainTime: CMTime, next: () -> (frame: Frame, pts: CMTime)?) {
+            if lookAhead == nil, !exhausted {
+                lookAhead = next()
+                if lookAhead == nil { exhausted = true }
+            }
+            if firstOverlayPTS == nil { firstOverlayPTS = lookAhead?.pts }
+            while let la = lookAhead {
+                let rel = CMTimeSubtract(la.pts, firstOverlayPTS ?? .zero)
+                guard CMTimeCompare(rel, mainTime) <= 0 else { break }
+                held = la
+                lookAhead = next()
+                if lookAhead == nil { exhausted = true }
+            }
+        }
+    }
+
     /// 视频合成管线：持有 reader/writer 等非 Sendable 对象，仅在单一串行 videoQueue 上运行。
     private final class CompositeVideoPipeline: @unchecked Sendable {
         private let videoInput: AVAssetWriterInput
@@ -562,9 +590,9 @@ struct CompositeBaker {
         private let showBranding: Bool
         private let totalSeconds: Double
         private let progress: ProgressHandler
-        // 人像前瞻缓冲（仅视频串行队列访问，无需加锁）。
-        private var heldOverlay: (img: CIImage, pts: CMTime)?
-        private var lookAheadOverlay: (img: CIImage, pts: CMTime)?
+        // 主画面首帧 PTS（用于时间归一化）与人像帧对齐状态（仅视频串行队列访问，无需加锁）。
+        private var firstMainPTS: CMTime?
+        private var overlaySequencer = OverlayFrameSequencer<CIImage>()
         private var videoDone = false
 
         init(
@@ -617,13 +645,13 @@ struct CompositeBaker {
             self.progress = progress
         }
 
-        private func readOverlayFrame() -> (img: CIImage, pts: CMTime)? {
-            if let la = lookAheadOverlay { lookAheadOverlay = nil; return la }
+        /// 从 overlay reader 读取下一帧（只从 reader 拉取新帧，不触碰任何缓存）。
+        private func nextOverlayFrame() -> (frame: CIImage, pts: CMTime)? {
             while overlayReader.status == .reading, let s = overlayOut.copyNextSampleBuffer() {
                 let t = CMSampleBufferGetPresentationTimeStamp(s)
                 if let ib = CMSampleBufferGetImageBuffer(s),
                    let ci = CompositeBaker.uprightCIImage(from: ib, transform: overlayTransform) {
-                    return (ci, t)
+                    return (frame: ci, pts: t)
                 }
             }
             return nil
@@ -640,6 +668,7 @@ struct CompositeBaker {
                     return
                 }
                 let pts = CMSampleBufferGetPresentationTimeStamp(m)
+                if firstMainPTS == nil { firstMainPTS = pts }
                 if CMTimeCompare(pts, duration) > 0 {
                     finishVideo()
                     return
@@ -648,18 +677,15 @@ struct CompositeBaker {
                       let mainCI = CompositeBaker.uprightCIImage(from: mib, transform: mainTransform) else { continue }
 
                 // 推进人像到 <= pts 的最近一帧（两路帧率不一致时保持上一帧）。
-                if heldOverlay == nil { heldOverlay = readOverlayFrame() }
-                if lookAheadOverlay == nil { lookAheadOverlay = readOverlayFrame() }
-                if let la = lookAheadOverlay, CMTimeCompare(la.pts, pts) <= 0 {
-                    heldOverlay = la
-                    lookAheadOverlay = readOverlayFrame()
+                overlaySequencer.advance(mainTime: CMTimeSubtract(pts, firstMainPTS ?? .zero)) {
+                    nextOverlayFrame()
                 }
 
                 let overlayCI: CIImage?
-                if let h = heldOverlay {
+                if let h = overlaySequencer.held {
                     overlayCI = needsProcessing
-                        ? renderer.manager.processImageForExport(h.img, settings: settings)
-                        : h.img
+                        ? renderer.manager.processImageForExport(h.frame, settings: settings)
+                        : h.frame
                 } else {
                     overlayCI = nil
                 }
