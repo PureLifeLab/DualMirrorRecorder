@@ -79,7 +79,11 @@ final class LocalizationTests: XCTestCase {
             ("termsOfUse", L10n.termsOfUse),
             ("support", L10n.support),
             ("goToSettings", L10n.goToSettings),
-            ("pauseRequiresIOS18", L10n.pauseRequiresIOS18)
+            ("pauseRequiresIOS18", L10n.pauseRequiresIOS18),
+            ("photo", L10n.photo),
+            ("photoSaved", L10n.photoSaved),
+            ("photoNotReady", L10n.photoNotReady),
+            ("photoFailed", L10n.photoFailed)
         ]
         for (name, value) in keys {
             XCTAssertFalse(

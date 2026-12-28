@@ -3,7 +3,7 @@ CFBundleDisplayName = "雙視相機";
 CFBundleName = "雙視相機";
 
 /* 權限說明 */
-NSCameraUsageDescription = "用於雙鏡頭同時錄影與即時美顏拍攝，畫面僅在本機處理，不會上傳。";
+NSCameraUsageDescription = "用於雙鏡頭同時錄影與雙鏡頭拍照，並支援即時美顏，畫面僅在本機處理，不會上傳。";
 NSMicrophoneUsageDescription = "用於在錄影時錄下環境聲音，僅在需要時存取。";
-NSPhotoLibraryAddUsageDescription = "用於將錄影完成的影片儲存到你的相簿。";
+NSPhotoLibraryAddUsageDescription = "用於將錄影完成的影片和拍攝的照片儲存到你的相簿。";
 NSSpeechRecognitionUsageDescription = "用於在錄影結束後於本機將語音轉成字幕並嵌入影片，辨識全程離線完成，音訊不會上傳。";

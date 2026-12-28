@@ -83,6 +83,31 @@ extension Notification.Name {
     static let cameraManagerSettingsChanged = Notification.Name("cameraManagerSettingsChanged")
 }
 
+/// 缓存后置主画面与自拍画面各自最近一帧原始像素缓冲，供「双摄拍照」随时取到同步帧。
+/// 写入发生在 videoProcessingQueue 的采集回调里，读取发生在拍照发起时，用锁保护。
+final class LatestFrameStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rear: CVPixelBuffer?
+    private var selfie: CVPixelBuffer?
+
+    func setRear(_ buffer: CVPixelBuffer) {
+        lock.lock(); rear = buffer; lock.unlock()
+    }
+
+    func setSelfie(_ buffer: CVPixelBuffer) {
+        lock.lock(); selfie = buffer; lock.unlock()
+    }
+
+    func snapshot() -> (rear: CVPixelBuffer?, selfie: CVPixelBuffer?) {
+        lock.lock(); defer { lock.unlock() }
+        return (rear, selfie)
+    }
+
+    func clear() {
+        lock.lock(); rear = nil; selfie = nil; lock.unlock()
+    }
+}
+
 @MainActor
 class CameraManager: NSObject, ObservableObject {
     private let cmInitTime = Date()
@@ -97,6 +122,12 @@ class CameraManager: NSObject, ObservableObject {
     /// Transient message for background export / save-to-album failures.
     /// Shown as an alert so it never blocks the camera with the full-screen error overlay.
     @Published var exportMessage: String?
+    /// 双摄拍照进行中（防止重复触发）
+    @Published var isCapturingPhoto = false
+    /// 拍照快门白闪
+    @Published var photoFlash = false
+    /// 拍照成功后的轻提示（自动消失）
+    @Published var photoToastMessage: String?
     @Published var isCameraConfigured = false
     @Published var isReady = false
     @Published var currentLayout: RecordingLayout = .pictureInPicture
@@ -211,6 +242,11 @@ class CameraManager: NSObject, ObservableObject {
     // is a plain class (not @MainActor), so its reference is safe to share.
     nonisolated let beautyFilterManager = BeautyFilterManager()
     private var beautyVideoDataOutput: AVCaptureVideoDataOutput?
+    /// 后置主画面数据输出：只为「双摄拍照」提供原始帧，不做实时渲染。
+    private var rearVideoDataOutput: AVCaptureVideoDataOutput?
+    /// 两路摄像头最近一帧缓存（拍照用）
+    nonisolated let photoFrameStore = LatestFrameStore()
+    private var photoToastWorkItem: DispatchWorkItem?
     private var beautyOverlayLayer: CALayer?
     private var physicalFrontPreviewLayer: AVCaptureVideoPreviewLayer? // Always tracks physical front camera's layer
     private var pipCameraPreviewLayer: AVCaptureVideoPreviewLayer? // Hardware preview for front camera (smooth when beauty off)
@@ -626,6 +662,25 @@ class CameraManager: NSObject, ObservableObject {
                     }
                 }
 
+                // Rear VideoDataOutput - 供双摄拍照取后置主画面原始帧。
+                // 不设 videoSettings，沿用原生 YUV 以降低 4K 下的带宽与内存开销。
+                let rearDataOutput = AVCaptureVideoDataOutput()
+                rearDataOutput.alwaysDiscardsLateVideoFrames = true
+                var rearOutputAdded = false
+                if session.canAddOutput(rearDataOutput) {
+                    session.addOutputWithNoConnections(rearDataOutput)
+                    let rearConn = AVCaptureConnection(inputPorts: frontVideoPorts, output: rearDataOutput)
+                    if session.canAddConnection(rearConn) {
+                        session.addConnection(rearConn)
+                        if rearConn.isVideoOrientationSupported { rearConn.videoOrientation = .portrait }
+                        if rearConn.isVideoMirroringSupported {
+                            rearConn.automaticallyAdjustsVideoMirroring = false
+                            rearConn.isVideoMirrored = false
+                        }
+                        rearOutputAdded = true
+                    }
+                }
+
                 // Preview layer - for rear camera (main view, no beauty needed)
                 let mainLayer = AVCaptureVideoPreviewLayer()
                 mainLayer.setSessionWithNoConnection(session)
@@ -705,6 +760,9 @@ class CameraManager: NSObject, ObservableObject {
                     if beautyOutputAdded {
                         self.beautyVideoDataOutput = beautyDataOutput
                     }
+                    if rearOutputAdded {
+                        self.rearVideoDataOutput = rearDataOutput
+                    }
 
                     self.isCameraConfigured = true
                     self.isReady = true
@@ -717,6 +775,10 @@ class CameraManager: NSObject, ObservableObject {
                 if beautyOutputAdded {
                     beautyDataOutput.setSampleBufferDelegate(self, queue: self.videoProcessingQueue)
                 }
+                if rearOutputAdded {
+                    rearDataOutput.setSampleBufferDelegate(self, queue: self.videoProcessingQueue)
+                }
+                print("[Photo] data outputs beauty=\(beautyOutputAdded) rear=\(rearOutputAdded)")
 
                 os_log("[Startup] session.startRunning() start", log: startupLog, type: .info)
                 session.startRunning()
@@ -894,6 +956,124 @@ class CameraManager: NSObject, ObservableObject {
         } catch {
             print("Flash error: \(error)")
         }
+    }
+
+    // MARK: - Dual Photo Capture
+
+    /// 双摄拍照：取后置主画面与自拍画面的最近一帧，按当前布局合成为一张照片并保存到系统相册。
+    /// 录制中也可触发：使用录制开始时的布局 / 镜像 / 水印快照，不触碰录像输出，不打断录像。
+    func captureDualPhoto() {
+        guard isCameraConfigured, !isCapturingPhoto, !isProcessing, !isCountingDown else { return }
+        let frames = photoFrameStore.snapshot()
+        guard let rear = frames.rear, let selfie = frames.selfie else {
+            print("[Photo] skipped: frame not ready (rear=\(frames.rear != nil) selfie=\(frames.selfie != nil))")
+            exportMessage = L10n.photoNotReady
+            return
+        }
+        print("[Photo] capture start rear=\(CVPixelBufferGetWidth(rear))x\(CVPixelBufferGetHeight(rear)) selfie=\(CVPixelBufferGetWidth(selfie))x\(CVPixelBufferGetHeight(selfie))")
+
+        isCapturingPhoto = true
+        photoFlash = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            self?.photoFlash = false
+        }
+
+        let isPro = PurchaseManager.shared.isPro
+        let snapshot = beautySnapshotForBake()
+        let applyEffects = isPro && BeautyFilterManager.needsProcessing(snapshot)
+        let canvas = PhotoComposer.outputSize(for: settings.resolution)
+        let layout = isRecording ? recordingLayout : currentLayout
+        let swapped = isRecording ? recordingSwapped : isCamerasSwapped
+
+        let watermark: CompositeBaker.Watermark?
+        if isRecording {
+            watermark = recordingShowWatermark
+                ? CompositeBaker.Watermark(
+                    text: recordingWatermarkText,
+                    showTime: recordingShowTimeWatermark,
+                    position: recordingWatermarkPosition,
+                    startTime: recordingStartTime
+                )
+                : nil
+        } else {
+            watermark = showWatermark
+                ? CompositeBaker.Watermark(
+                    text: watermarkText,
+                    showTime: showTimeWatermark,
+                    position: watermarkPosition,
+                    startTime: nil
+                )
+                : nil
+        }
+
+        let showBranding = !isPro
+        let beauty = beautyFilterManager
+
+        videoProcessingQueue.async { [weak self] in
+            let cgImage = PhotoComposer.renderPhoto(
+                rear: rear,
+                selfie: selfie,
+                layout: layout,
+                swapped: swapped,
+                canvas: canvas,
+                applyEffects: applyEffects,
+                beautySettings: snapshot,
+                beauty: beauty,
+                watermark: watermark,
+                showBranding: showBranding
+            )
+            guard let cgImage = cgImage else {
+                print("[Photo] render failed")
+                DispatchQueue.main.async {
+                    self?.isCapturingPhoto = false
+                    self?.exportMessage = L10n.photoFailed
+                }
+                return
+            }
+            // Keep an in-app JPEG copy so the photo shows up in the in-app album
+            // even if writing to the system photo library is denied or fails.
+            let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.92)
+            print("[Photo] rendered \(cgImage.width)x\(cgImage.height) localJpeg=\(jpegData?.count ?? 0) bytes")
+            if let jpegData = jpegData {
+                DispatchQueue.main.async {
+                    if let record = PhotoStorageManager.shared.registerPhoto(jpegData: jpegData) {
+                        print("[Photo] saved local copy: \(record.fileName)")
+                    } else {
+                        print("[Photo] failed to save local copy")
+                    }
+                }
+            }
+            PhotoComposer.saveToPhotoLibrary(cgImage) { result in
+                switch result {
+                case .success:
+                    print("[Photo] saved to system photo library")
+                case .failure(let error):
+                    print("[Photo] system photo library save failed: \(error)")
+                }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.isCapturingPhoto = false
+                    switch result {
+                    case .success:
+                        self.showPhotoToast(L10n.photoSaved)
+                    case .failure(let error as PhotoComposer.SaveError) where error == .permissionDenied:
+                        self.exportMessage = L10n.saveToAlbumPermissionDenied
+                    case .failure:
+                        self.exportMessage = L10n.photoFailed
+                    }
+                }
+            }
+        }
+    }
+
+    private func showPhotoToast(_ message: String) {
+        photoToastWorkItem?.cancel()
+        photoToastMessage = message
+        let work = DispatchWorkItem { [weak self] in
+            self?.photoToastMessage = nil
+        }
+        photoToastWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
     }
 
     func syncBeautySettings() {
@@ -1166,6 +1346,11 @@ class CameraManager: NSObject, ObservableObject {
         }
 
         beautyVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        rearVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        photoFrameStore.clear()
+        photoToastWorkItem?.cancel()
+        photoToastWorkItem = nil
+        photoToastMessage = nil
         // Drop stale face/anchor/segmentation state so a restarted session does
         // not reuse the previous camera's mask or landmarks.
         videoProcessingQueue.async {
@@ -1203,6 +1388,7 @@ class CameraManager: NSObject, ObservableObject {
         physicalFrontPreviewLayer = nil
         beautyOverlayLayer = nil
         beautyVideoDataOutput = nil
+        rearVideoDataOutput = nil
         mainPreviewViewRef = nil
         pipPreviewViewRef = nil
 
@@ -1222,6 +1408,8 @@ class CameraManager: NSObject, ObservableObject {
         recordingShowWatermark = false
         isCameraConfigured = false
         isReady = false
+        isCapturingPhoto = false
+        photoFlash = false
         flashEnabled = false
     }
 
@@ -1771,7 +1959,19 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     nonisolated func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        
+
+        // 拍照帧缓存：后置主画面 / 自拍画面各留最近一帧，与美颜是否开启无关。
+        // 只取视频端口，避免音频等端口混入时拿到 unspecified 导致整路帧被丢弃。
+        let sourcePosition = connection.inputPorts.first(where: { $0.mediaType == .video })?.sourceDevicePosition ?? .unspecified
+        if sourcePosition == .back {
+            photoFrameStore.setRear(pixelBuffer)
+            return
+        } else if sourcePosition == .front {
+            photoFrameStore.setSelfie(pixelBuffer)
+        } else {
+            return
+        }
+
         // Fast path: no beauty/filter/retouch/background active - hardware preview layer
         // handles rendering, skip all processing.
         let settings = beautyFilterManager.currentSettings()

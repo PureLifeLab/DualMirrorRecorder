@@ -3,7 +3,7 @@ CFBundleDisplayName = "DualView Camera";
 CFBundleName = "DualView Camera";
 
 /* Permission descriptions */
-NSCameraUsageDescription = "يُستخدم للتسجيل المتزامن بالكاميرتين وتأثيرات التجميل الفورية. تتم معالجة الصورة على الجهاز فقط ولا تُرفع أبدًا.";
+NSCameraUsageDescription = "يُستخدم للتسجيل المتزامن بالكاميرتين والتقاط الصور بالكاميرتين وتأثيرات التجميل الفورية. تتم معالجة الصورة على الجهاز فقط ولا تُرفع أبدًا.";
 NSMicrophoneUsageDescription = "يُستخدم لتسجيل الصوت المحيط أثناء تصوير الفيديو؛ ولا يتم الوصول إلا عند الحاجة.";
-NSPhotoLibraryAddUsageDescription = "يُستخدم لحفظ التسجيلات المكتملة في مكتبة الصور.";
+NSPhotoLibraryAddUsageDescription = "يُستخدم لحفظ التسجيلات المكتملة والصور في مكتبة الصور.";
 NSSpeechRecognitionUsageDescription = "يُستخدم بعد التسجيل لتحويل الكلام إلى ترجمات على الجهاز وإدراجها في الفيديو. يتم التعرف بالكامل دون اتصال، ولا يُرفع الصوت أبدًا.";

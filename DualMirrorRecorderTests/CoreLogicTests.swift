@@ -573,6 +573,136 @@ final class CoreLogicTests: XCTestCase {
             XCTAssertLessThan(rightValues[i], rightValues[i - 1] - 20, "右半人像应随帧变化（回归：旧实现定格）")
         }
     }
+
+    // MARK: - PhotoComposer（双摄拍照）
+
+    func testPhotoComposerOutputSizeMatchesVideoResolutions() {
+        XCTAssertEqual(PhotoComposer.outputSize(for: .r1080P), CGSize(width: 1080, height: 1920))
+        XCTAssertEqual(PhotoComposer.outputSize(for: .r2_7K), CGSize(width: 1440, height: 2560))
+        XCTAssertEqual(PhotoComposer.outputSize(for: .r4K), CGSize(width: 2160, height: 3840))
+    }
+
+    func testPhotoComposerLayoutMappingMatchesRecordingLayout() {
+        XCTAssertTrue(PhotoComposer.compositeLayout(for: .pictureInPicture) == .pictureInPicture)
+        XCTAssertTrue(PhotoComposer.compositeLayout(for: .splitScreen) == .splitHorizontal)
+        XCTAssertTrue(PhotoComposer.compositeLayout(for: .splitScreenVertical) == .splitVertical)
+    }
+
+    func testPhotoComposerLayoutRectsMatchVideoCompositeGeometry() throws {
+        let canvas = CGSize(width: 1080, height: 1920)
+
+        let pip = PhotoComposer.layoutRects(layout: .pictureInPicture, canvas: canvas)
+        XCTAssertEqual(pip.main, CGRect(origin: .zero, size: canvas))
+        let pipOverlay = try XCTUnwrap(pip.overlay)
+        XCTAssertEqual(pipOverlay.width, 324, accuracy: 0.001)
+        XCTAssertEqual(pipOverlay.height, 576, accuracy: 0.001)
+        XCTAssertEqual(pipOverlay.minX, 1080 - 324 - 20, accuracy: 0.001)
+        XCTAssertEqual(pipOverlay.minY, 20, accuracy: 0.001)
+
+        let horizontal = PhotoComposer.layoutRects(layout: .splitScreen, canvas: canvas)
+        XCTAssertEqual(horizontal.main, CGRect(x: 0, y: 0, width: 540, height: 1920))
+        XCTAssertEqual(horizontal.overlay, CGRect(x: 540, y: 0, width: 540, height: 1920))
+
+        let vertical = PhotoComposer.layoutRects(layout: .splitScreenVertical, canvas: canvas)
+        XCTAssertEqual(vertical.main, CGRect(x: 0, y: 960, width: 1080, height: 960))
+        XCTAssertEqual(vertical.overlay, CGRect(x: 0, y: 0, width: 1080, height: 960))
+    }
+
+    func testPhotoComposerRendersBothCamerasByLayout() throws {
+        // 后置纯红、自拍纯蓝（BGRA 排列）。
+        let rear = try makeSolidPixelBuffer(width: 64, height: 64, b: 0, g: 0, r: 255)
+        let selfie = try makeSolidPixelBuffer(width: 64, height: 64, b: 255, g: 0, r: 0)
+        let canvas = CGSize(width: 108, height: 192)
+
+        func render(layout: RecordingLayout, swapped: Bool) throws -> CGImage {
+            try XCTUnwrap(PhotoComposer.renderPhoto(
+                rear: rear,
+                selfie: selfie,
+                layout: layout,
+                swapped: swapped,
+                canvas: canvas,
+                applyEffects: false,
+                beautySettings: BeautyFilterManager.Settings(),
+                beauty: BeautyFilterManager(),
+                watermark: nil,
+                showBranding: false
+            ))
+        }
+
+        // 左右分屏：不交换 → 左半红（后置主画面），右半蓝（自拍）
+        let horizontal = try render(layout: .splitScreen, swapped: false)
+        XCTAssertEqual(horizontal.width, 108)
+        XCTAssertEqual(horizontal.height, 192)
+        let hLeft = rgb(of: horizontal, x: 20, y: 96)
+        let hRight = rgb(of: horizontal, x: 88, y: 96)
+        XCTAssertGreaterThan(hLeft.r, 200, "左半应为后置主画面（红）")
+        XCTAssertLessThan(hLeft.b, 60)
+        XCTAssertGreaterThan(hRight.b, 200, "右半应为自拍画面（蓝）")
+        XCTAssertLessThan(hRight.r, 60)
+
+        // 交换机位 → 左半变蓝（自拍成为主画面），右半变红
+        let swapped = try render(layout: .splitScreen, swapped: true)
+        let sLeft = rgb(of: swapped, x: 20, y: 96)
+        let sRight = rgb(of: swapped, x: 88, y: 96)
+        XCTAssertGreaterThan(sLeft.b, 200, "交换后左半应为主画面（自拍，蓝）")
+        XCTAssertGreaterThan(sRight.r, 200, "交换后右半应为后置（红）")
+
+        // 画中画：右上角小窗为自拍（蓝），其余区域为后置主画面（红）
+        let pip = try render(layout: .pictureInPicture, swapped: false)
+        let pipOverlay = rgb(of: pip, x: 80, y: 44)
+        XCTAssertGreaterThan(pipOverlay.b, 200, "右上角小窗应为自拍画面（蓝）")
+        let pipMain = rgb(of: pip, x: 20, y: 150)
+        XCTAssertGreaterThan(pipMain.r, 200, "主区域应为后置主画面（红）")
+
+        // 上下分屏：上半自拍（蓝），下半后置主画面（红）
+        let vertical = try render(layout: .splitScreenVertical, swapped: false)
+        let vTop = rgb(of: vertical, x: 54, y: 48)
+        let vBottom = rgb(of: vertical, x: 54, y: 144)
+        XCTAssertGreaterThan(vTop.b, 200, "上半应为自拍画面（蓝）")
+        XCTAssertGreaterThan(vBottom.r, 200, "下半应为后置主画面（红）")
+    }
+
+    /// 生成一张纯色 BGRA 像素缓冲。
+    private func makeSolidPixelBuffer(width: Int, height: Int, b: UInt8, g: UInt8, r: UInt8) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb
+        )
+        let buffer = try XCTUnwrap(pb, "CVPixelBufferCreate status=\(status)")
+        XCTAssertEqual(status, kCVReturnSuccess)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height {
+            for x in 0..<width {
+                let o = y * bytesPerRow + x * 4
+                ptr[o] = b; ptr[o + 1] = g; ptr[o + 2] = r; ptr[o + 3] = 255
+            }
+        }
+        return buffer
+    }
+
+    /// 读取 CGImage 中 (x, y)（左上原点）像素的 RGB 值。
+    private func rgb(of image: CGImage, x: Int, y: Int) -> (r: Int, b: Int) {
+        let w = image.width
+        let h = image.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        buf.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(
+                data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        let cx = min(max(x, 0), w - 1)
+        let cy = min(max(y, 0), h - 1)
+        let o = (cy * w + cx) * 4
+        return (r: Int(buf[o]), b: Int(buf[o + 2]))
+    }
 }
 
 private extension CGAffineTransform {

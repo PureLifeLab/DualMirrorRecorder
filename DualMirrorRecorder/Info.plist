@@ -38,11 +38,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Used for dual-camera simultaneous recording and real-time beauty effects. Footage is processed on-device and never uploaded.</string>
+	<string>Used to record with both cameras simultaneously and take dual-camera photos with real-time beauty effects. Footage is processed on-device and never uploaded.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used to capture ambient audio while recording video; accessed only when needed.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Used to save finished recordings to your photo library.</string>
+	<string>Used to save finished recordings and photos to your photo library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Used after recording to transcribe speech into captions on-device and burn them into the video. Recognition runs entirely offline; audio is never uploaded.</string>
 	<key>UIApplicationSceneManifest</key>

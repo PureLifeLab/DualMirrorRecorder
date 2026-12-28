@@ -2,6 +2,7 @@ import Foundation
 @preconcurrency import AVFoundation
 import CoreImage
 import UIKit
+import Photos
 
 /// 单次编码合成器：把「后置主画面 + 前置人像」两路视频，连同美颜 / 滤镜 / 抠像背景、
 /// 字幕烧录、水印，一并烘进一个 AVAssetWriter 会话，一次编码直接产出成片。
@@ -303,42 +304,38 @@ struct CompositeBaker {
     // MARK: - Composite geometry
 
     /// 依据布局把主画面 / 人像叠到输出画布上（CIImage，原点在左下）。
-    private static func buildComposite(
+    static func buildComposite(
         main: CIImage, overlay: CIImage?, layout: Layout, canvas: CGSize
     ) -> CIImage {
-        // 先在「左上原点」的直觉坐标里定义目标矩形，再翻转到 CIImage 坐标。
-        let mainRectTL: CGRect
-        let overlayRectTL: CGRect?
-
-        switch layout {
-        case .pictureInPicture:
-            mainRectTL = CGRect(origin: .zero, size: canvas)
-            let pipW = canvas.width * 0.3
-            let pipH = pipW * (16.0 / 9.0)
-            let margin: CGFloat = 20
-            overlayRectTL = CGRect(
-                x: canvas.width - pipW - margin,
-                y: margin,
-                width: pipW, height: pipH
-            )
-        case .splitHorizontal:
-            let half = canvas.width / 2
-            mainRectTL = CGRect(x: 0, y: 0, width: half, height: canvas.height)
-            overlayRectTL = CGRect(x: half, y: 0, width: half, height: canvas.height)
-        case .splitVertical:
-            let half = canvas.height / 2
-            mainRectTL = CGRect(x: 0, y: half, width: canvas.width, height: half)   // 主画面在下半
-            overlayRectTL = CGRect(x: 0, y: 0, width: canvas.width, height: half)   // 人像在上半
-        }
-
-        let mainLayer = aspectFill(main, into: toCIRect(mainRectTL, canvas: canvas))
-        guard let ovl = overlay, let tl = overlayRectTL else { return mainLayer }
+        let rects = layoutRects(for: layout, canvas: canvas)
+        let mainLayer = aspectFill(main, into: toCIRect(rects.main, canvas: canvas))
+        guard let ovl = overlay, let tl = rects.overlay else { return mainLayer }
         let overlayLayer = aspectFill(ovl, into: toCIRect(tl, canvas: canvas))
         return overlayLayer.composited(over: mainLayer)
     }
 
+    /// 在「左上原点」的直觉坐标里给出主画面 / 人像的目标矩形（视频合成与拍照共用同一套几何）。
+    static func layoutRects(for layout: Layout, canvas: CGSize) -> (main: CGRect, overlay: CGRect?) {
+        switch layout {
+        case .pictureInPicture:
+            let pipW = canvas.width * 0.3
+            let pipH = pipW * (16.0 / 9.0)
+            let margin: CGFloat = 20
+            return (CGRect(origin: .zero, size: canvas),
+                    CGRect(x: canvas.width - pipW - margin, y: margin, width: pipW, height: pipH))
+        case .splitHorizontal:
+            let half = canvas.width / 2
+            return (CGRect(x: 0, y: 0, width: half, height: canvas.height),
+                    CGRect(x: half, y: 0, width: half, height: canvas.height))
+        case .splitVertical:
+            let half = canvas.height / 2
+            return (CGRect(x: 0, y: half, width: canvas.width, height: half),   // 主画面在下半
+                    CGRect(x: 0, y: 0, width: canvas.width, height: half))      // 人像在上半
+        }
+    }
+
     /// 等比铺满目标矩形（aspect-fill + 居中裁切），结果裁剪到目标矩形内。
-    private static func aspectFill(_ image: CIImage, into rect: CGRect) -> CIImage {
+    static func aspectFill(_ image: CIImage, into rect: CGRect) -> CIImage {
         // 归一化到原点，保证后续「缩放 + 居中平移」以 (0,0) 为基准。
         let ext = image.extent
         let src = ext.size
@@ -359,7 +356,7 @@ struct CompositeBaker {
     }
 
     /// 把「左上原点」矩形转换为 CIImage 的「左下原点」矩形。
-    private static func toCIRect(_ tl: CGRect, canvas: CGSize) -> CGRect {
+    static func toCIRect(_ tl: CGRect, canvas: CGSize) -> CGRect {
         CGRect(x: tl.minX, y: canvas.height - tl.maxY, width: tl.width, height: tl.height)
     }
 
@@ -489,7 +486,7 @@ struct CompositeBaker {
                   options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     }
 
-    private static func drawWatermarkText(
+    static func drawWatermarkText(
         _ string: String, position: WatermarkPosition, fontSize: CGFloat,
         ctx: CGContext, canvas: CGSize, alpha: CGFloat = 0.8
     ) {
@@ -907,3 +904,167 @@ struct CompositeBaker {
 }
 
 // MARK: - pendingOverlay 辅助（顶层自由函数以便在闭包内便捷调用）
+
+
+// MARK: - 双摄拍照合成器
+
+/// 把两路摄像头最近一帧按当前布局合成为一张照片（可叠加人像美颜 / 滤镜 / 精修 / 抠像背景、
+/// 自定义水印与免费角标），并保存到系统相册。几何与绘制复用 CompositeBaker，保证照片与成片一致。
+enum PhotoComposer {
+
+    enum SaveError: Error {
+        case permissionDenied
+        case saveFailed
+    }
+
+    /// 照片输出尺寸，与合成视频的三档分辨率一致（竖屏）。
+    static func outputSize(for resolution: VideoResolution) -> CGSize {
+        switch resolution {
+        case .r4K:    return CGSize(width: 2160, height: 3840)
+        case .r2_7K:  return CGSize(width: 1440, height: 2560)
+        case .r1080P: return CGSize(width: 1080, height: 1920)
+        }
+    }
+
+    static func compositeLayout(for layout: RecordingLayout) -> CompositeBaker.Layout {
+        switch layout {
+        case .pictureInPicture:   return .pictureInPicture
+        case .splitScreen:        return .splitHorizontal
+        case .splitScreenVertical: return .splitVertical
+        }
+    }
+
+    /// 左上原点坐标系下主画面 / 人像的目标矩形（直接复用 CompositeBaker 的布局几何）。
+    static func layoutRects(layout: RecordingLayout, canvas: CGSize) -> (main: CGRect, overlay: CGRect?) {
+        CompositeBaker.layoutRects(for: compositeLayout(for: layout), canvas: canvas)
+    }
+
+    private static let renderContext: CIContext = CIContext(options: nil)
+
+    private static func normalized(_ buffer: CVPixelBuffer) -> CIImage {
+        let ci = CIImage(cvPixelBuffer: buffer)
+        let origin = ci.extent.origin
+        if origin.x != 0 || origin.y != 0 {
+            return ci.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+        }
+        return ci
+    }
+
+    /// 合成一帧照片。应在 videoProcessingQueue 上调用，避免与实时美颜管线并发访问同一个
+    /// BeautyFilterManager。传入的 pixelBuffer 需在调用期间保持存活。
+    static func renderPhoto(
+        rear: CVPixelBuffer,
+        selfie: CVPixelBuffer,
+        layout: RecordingLayout,
+        swapped: Bool,
+        canvas: CGSize,
+        applyEffects: Bool,
+        beautySettings: BeautyFilterManager.Settings,
+        beauty: BeautyFilterManager,
+        watermark: CompositeBaker.Watermark?,
+        showBranding: Bool
+    ) -> CGImage? {
+        guard canvas.width >= 1, canvas.height >= 1 else { return nil }
+
+        // 两路数据输出的连接均已设为竖屏直立（自拍路镜像），缓冲直接可用。
+        let rearImage = normalized(rear)
+        var selfieImage = normalized(selfie)
+
+        if applyEffects {
+            // processImageForExport 会改写共享实例的设置，结束后恢复，避免影响实时预览。
+            let previous = beauty.currentSettings()
+            selfieImage = beauty.processImageForExport(selfieImage, settings: beautySettings)
+            beauty.updateSettings(previous)
+        }
+
+        let mainImage = swapped ? selfieImage : rearImage
+        let overlayImage = swapped ? rearImage : selfieImage
+        let composite = CompositeBaker.buildComposite(
+            main: mainImage,
+            overlay: overlayImage,
+            layout: compositeLayout(for: layout),
+            canvas: canvas
+        )
+
+        let width = Int(canvas.width.rounded())
+        let height = Int(canvas.height.rounded())
+        guard let flat = renderContext.createCGImage(
+            composite, from: CGRect(x: 0, y: 0, width: width, height: height)
+        ) else { return nil }
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGImageByteOrderInfo.order32Little.rawValue
+        ) else { return nil }
+
+        // 先按默认的「左下原点」绘制照片本体（CGImage 会正向绘制）。
+        ctx.draw(flat, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var watermarkText: String? = nil
+        var watermarkPosition: WatermarkPosition = .bottomRight
+        if let wm = watermark {
+            let text = WatermarkRenderer.buildDisplayText(
+                text: wm.text, showTime: wm.showTime, recordingStartTime: wm.startTime
+            )
+            if !text.isEmpty {
+                watermarkText = text
+                watermarkPosition = wm.position
+            }
+        }
+
+        if watermarkText != nil || showBranding {
+            // 翻转到「左上原点」，与视频合成的水印绘制保持同一坐标约定。
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(ctx)
+            defer { UIGraphicsPopContext() }
+
+            if let text = watermarkText {
+                CompositeBaker.drawWatermarkText(
+                    text,
+                    position: watermarkPosition,
+                    fontSize: max(canvas.width / 30, 20),
+                    ctx: ctx,
+                    canvas: canvas
+                )
+            }
+            if showBranding {
+                CompositeBaker.drawWatermarkText(
+                    "DualView",
+                    position: .bottomRight,
+                    fontSize: max(canvas.width / 40, 16),
+                    ctx: ctx,
+                    canvas: canvas,
+                    alpha: 0.4
+                )
+            }
+        }
+        ctx.flush()
+        return ctx.makeImage()
+    }
+
+    /// 仅申请「添加照片」权限并把照片写入系统相册。
+    static func saveToPhotoLibrary(_ image: CGImage, completion: @escaping (Result<Void, Error>) -> Void) {
+        let uiImage = UIImage(cgImage: image)
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                completion(.failure(SaveError.permissionDenied))
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: uiImage)
+            }) { success, error in
+                if success {
+                    completion(.success(()))
+                } else {
+                    completion(.failure(error ?? SaveError.saveFailed))
+                }
+            }
+        }
+    }
+}

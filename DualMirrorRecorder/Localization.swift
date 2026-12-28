@@ -292,6 +292,46 @@ enum L10n {
     static let recordedVideosAppearHere = t(zh: "录制的视频将显示在这里", zhHant: "錄影的影片將顯示在這裡", en: "Recorded videos will appear here", de: "Aufgenommene Videos werden hier angezeigt", fr: "Les vidéos enregistrées apparaîtront ici", ja: "録画した動画はここに表示されます", ko: "녹화한 동영상이 여기에 표시됩니다", ar: "ستظهر الفيديوهات المسجلة هنا", es: "Los vídeos grabados aparecerán aquí", pt: "Os vídeos gravados aparecerão aqui")
     static let storageUsed = t(zh: "已用空间: ", zhHant: "已用空間: ", en: "Storage: ", de: "Speicher: ", fr: "Stockage : ", ja: "使用容量: ", ko: "사용 공간: ", ar: "التخزين: ", es: "Almacenamiento: ", pt: "Armazenamento: ")
 
+    // MARK: - Album (photos + videos)
+    static let myAlbum = t(zh: "我的相册", zhHant: "我的相簿", en: "My Album", de: "Mein Album", fr: "Mon album", ja: "マイアルバム", ko: "내 앨범", ar: "ألبومي", es: "Mi álbum", pt: "Meu álbum")
+    static let albumFilterAll = t(zh: "全部", zhHant: "全部", en: "All", de: "Alle", fr: "Tout", ja: "すべて", ko: "전체", ar: "الكل", es: "Todo", pt: "Tudo")
+    static let albumFilterPhotos = t(zh: "照片", zhHant: "照片", en: "Photos", de: "Fotos", fr: "Photos", ja: "写真", ko: "사진", ar: "الصور", es: "Fotos", pt: "Fotos")
+    static let albumFilterVideos = t(zh: "视频", zhHant: "影片", en: "Videos", de: "Videos", fr: "Vidéos", ja: "動画", ko: "동영상", ar: "الفيديوهات", es: "Vídeos", pt: "Vídeos")
+    static let noAlbumItems = t(zh: "还没有照片或视频", zhHant: "還沒有照片或影片", en: "No photos or videos yet", de: "Noch keine Fotos oder Videos", fr: "Aucune photo ni vidéo pour l'instant", ja: "まだ写真も動画もありません", ko: "아직 사진이나 동영상이 없습니다", ar: "لا توجد صور أو فيديوهات بعد", es: "Aún no hay fotos ni vídeos", pt: "Ainda não há fotos nem vídeos")
+    static let albumItemsAppearHere = t(zh: "拍摄的照片和录制的视频将显示在这里", zhHant: "拍攝的照片和錄影的影片將顯示在這裡", en: "Photos you take and videos you record will appear here", de: "Aufgenommene Fotos und Videos werden hier angezeigt", fr: "Les photos prises et les vidéos enregistrées apparaîtront ici", ja: "撮影した写真と録画した動画はここに表示されます", ko: "촬영한 사진과 녹화한 동영상이 여기에 표시됩니다", ar: "ستظهر الصور التي تلتقطها والفيديوهات التي تسجلها هنا", es: "Las fotos que tomes y los vídeos que grabes aparecerán aquí", pt: "As fotos tiradas e os vídeos gravados aparecerão aqui")
+    static let noPhotosTaken = t(zh: "还没有拍摄照片", zhHant: "還沒有拍攝照片", en: "No photos taken yet", de: "Noch keine Fotos aufgenommen", fr: "Aucune photo prise pour l'instant", ja: "まだ写真を撮影していません", ko: "아직 촬영한 사진이 없습니다", ar: "لم يتم التقاط أي صور بعد", es: "Aún no hay fotos tomadas", pt: "Nenhuma foto tirada ainda")
+    static let photosAppearHere = t(zh: "拍摄的照片将显示在这里", zhHant: "拍攝的照片將顯示在這裡", en: "Photos you take will appear here", de: "Aufgenommene Fotos werden hier angezeigt", fr: "Les photos prises apparaîtront ici", ja: "撮影した写真はここに表示されます", ko: "촬영한 사진이 여기에 표시됩니다", ar: "ستظهر الصور التي تلتقطها هنا", es: "Las fotos que tomes aparecerán aquí", pt: "As fotos tiradas aparecerão aqui")
+
+    static func photoCount(_ count: Int) -> String {
+        switch language {
+        case .zhHans: return "\(count) 张照片"
+        case .zhHant: return "\(count) 張照片"
+        case .en: return "\(count) photos"
+        case .de: return "\(count) Fotos"
+        case .fr: return "\(count) photos"
+        case .ja: return "\(count) 枚の写真"
+        case .ko: return "사진 \(count)장"
+        case .ar: return "\(count) صورة"
+        case .es: return "\(count) fotos"
+        case .pt: return "\(count) fotos"
+        }
+    }
+
+    static func deleteSelectedItemsMessage(_ count: Int) -> String {
+        switch language {
+        case .zhHans: return "确定删除选中的 \(count) 项？仅删除应用内副本，系统相册中的内容不受影响。"
+        case .zhHant: return "確定刪除選取的 \(count) 項？僅刪除應用程式內的副本，系統相簿中的內容不受影響。"
+        case .en: return "Delete \(count) selected item(s)? Only the in-app copies are removed; items in the system Photo Library are not affected."
+        case .de: return "\(count) ausgewählte(s) Element(e) löschen? Nur die In-App-Kopien werden entfernt; Inhalte in der Fotomediathek bleiben unberührt."
+        case .fr: return "Supprimer \(count) élément(s) sélectionné(s) ? Seules les copies dans l'app sont supprimées ; les éléments de la photothèque système ne sont pas affectés."
+        case .ja: return "選択した \(count) 件を削除しますか？アプリ内のコピーのみが削除され、システムの写真ライブラリの内容は影響を受けません。"
+        case .ko: return "선택한 \(count)개 항목을 삭제하시겠습니까? 앱 내 사본만 삭제되며 시스템 사진 보관함의 항목은 영향받지 않습니다."
+        case .ar: return "حذف \(count) من العناصر المحددة؟ ستتم إزالة النسخ داخل التطبيق فقط؛ لن تتأثر العناصر الموجودة في مكتبة الصور بالنظام."
+        case .es: return "¿Eliminar \(count) elemento(s) seleccionado(s)? Solo se eliminan las copias dentro de la app; los elementos de la fototeca del sistema no se ven afectados."
+        case .pt: return "Excluir \(count) item(ns) selecionado(s)? Apenas as cópias dentro do app são removidas; os itens da fototeca do sistema não são afetados."
+        }
+    }
+
     static func videoCount(_ count: Int) -> String {
         switch language {
         case .zhHans: return "\(count) 个视频"
@@ -400,4 +440,14 @@ enum L10n {
     static let goToSettings = t(zh: "前往设置", zhHant: "前往設定", en: "Open Settings", de: "Einstellungen öffnen", fr: "Ouvrir Réglages", ja: "設定を開く", ko: "설정 열기", ar: "فتح الإعدادات", es: "Abrir Ajustes", pt: "Abrir Ajustes")
 
     static let pauseRequiresIOS18 = t(zh: "暂停录制需要 iOS 18 或更高版本", zhHant: "暫停錄影需要 iOS 18 或以上版本", en: "Pausing requires iOS 18 or later", de: "Zum Pausieren ist iOS 18 oder neuer erforderlich", fr: "La pause nécessite iOS 18 ou version ultérieure", ja: "一時停止には iOS 18 以降が必要です", ko: "일시정지는 iOS 18 이상이 필요합니다", ar: "يتطلب الإيقاف المؤقت iOS 18 أو أحدث", es: "La pausa requiere iOS 18 o posterior", pt: "Pausar requer iOS 18 ou posterior")
+
+    // MARK: - Dual Photo Capture
+
+    static let photo = t(zh: "拍照", zhHant: "拍照", en: "Photo", de: "Foto", fr: "Photo", ja: "写真", ko: "사진", ar: "صورة", es: "Foto", pt: "Foto")
+
+    static let photoSaved = t(zh: "照片已保存到系统相册", zhHant: "照片已儲存到系統相簿", en: "Photo saved to Photo Library", de: "Foto in Fotomediathek gespeichert", fr: "Photo enregistrée dans la photothèque", ja: "写真を写真ライブラリに保存しました", ko: "사진이 사진 보관함에 저장되었습니다", ar: "تم حفظ الصورة في مكتبة الصور", es: "Foto guardada en la fototeca", pt: "Foto salva nos Fotos")
+
+    static let photoNotReady = t(zh: "相机画面尚未就绪，请稍后再试", zhHant: "相機畫面尚未就緒，請稍後再試", en: "Camera preview isn't ready yet. Please try again.", de: "Kameravorschau ist noch nicht bereit. Bitte versuche es erneut.", fr: "L'aperçu de la caméra n'est pas encore prêt. Veuillez réessayer.", ja: "カメラのプレビューがまだ準備できていません。もう一度お試しください。", ko: "카메라 미리보기가 아직 준비되지 않았습니다. 다시 시도해 주세요.", ar: "معاينة الكاميرا غير جاهزة بعد. يُرجى المحاولة مرة أخرى.", es: "La vista previa de la cámara aún no está lista. Inténtalo de nuevo.", pt: "A visualização da câmera ainda não está pronta. Tente novamente.")
+
+    static let photoFailed = t(zh: "拍照失败，请稍后重试", zhHant: "拍照失敗，請稍後再試", en: "Couldn't take photo. Please try again.", de: "Foto konnte nicht aufgenommen werden. Bitte versuche es erneut.", fr: "Impossible de prendre la photo. Veuillez réessayer.", ja: "写真を撮影できませんでした。もう一度お試しください。", ko: "사진을 촬영하지 못했습니다. 다시 시도해 주세요.", ar: "تعذّر التقاط الصورة. يُرجى المحاولة مرة أخرى.", es: "No se pudo tomar la foto. Inténtalo de nuevo.", pt: "Não foi possível tirar a foto. Tente novamente.")
 }
