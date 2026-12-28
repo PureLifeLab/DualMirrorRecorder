@@ -143,6 +143,7 @@ enum L10n {
     // About
     static let about = t(zh: "关于", zhHant: "關於", en: "About", de: "Über", fr: "À propos", ja: "情報", ko: "정보", ar: "حول", es: "Acerca de", pt: "Sobre", th: "เกี่ยวกับ")
     static let privacyPolicy = t(zh: "隐私政策", zhHant: "隱私權政策", en: "Privacy Policy", de: "Datenschutzerklärung", fr: "Politique de confidentialité", ja: "プライバシーポリシー", ko: "개인정보 처리방침", ar: "سياسة الخصوصية", es: "Política de privacidad", pt: "Política de privacidade", th: "นโยบายความเป็นส่วนตัว")
+    static let copyright = t(zh: "© 2026 EchoLinkLab · 保留所有权利", zhHant: "© 2026 EchoLinkLab · 保留所有權利", en: "© 2026 EchoLinkLab. All rights reserved.", de: "© 2026 EchoLinkLab. Alle Rechte vorbehalten.", fr: "© 2026 EchoLinkLab. Tous droits réservés.", ja: "© 2026 EchoLinkLab. All rights reserved.", ko: "© 2026 EchoLinkLab. 모든 권리 보유.", ar: "© 2026 EchoLinkLab. جميع الحقوق محفوظة.", es: "© 2026 EchoLinkLab. Todos los derechos reservados.", pt: "© 2026 EchoLinkLab. Todos os direitos reservados.", th: "© 2026 EchoLinkLab. ขอสงวนลิขสิทธิ์")
 
     // Privacy Policy
     static let privacyTitle = t(zh: "隐私政策", zhHant: "隱私權政策", en: "Privacy Policy", de: "Datenschutzerklärung", fr: "Politique de confidentialité", ja: "プライバシーポリシー", ko: "개인정보 처리방침", ar: "سياسة الخصوصية", es: "Política de privacidad", pt: "Política de privacidade", th: "นโยบายความเป็นส่วนตัว")

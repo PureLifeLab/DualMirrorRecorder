@@ -88,7 +88,8 @@ final class LocalizationTests: XCTestCase {
             ("photoFailed", L10n.photoFailed),
             ("beautySmoothing", L10n.beautySmoothing),
             ("beautyDescription", L10n.beautyDescription),
-            ("paywallNetworkNote", L10n.paywallNetworkNote)
+            ("paywallNetworkNote", L10n.paywallNetworkNote),
+            ("copyright", L10n.copyright)
         ]
         for (name, value) in keys {
             XCTAssertFalse(
@@ -129,6 +130,36 @@ final class LocalizationTests: XCTestCase {
         XCTAssertFalse(intro.isEmpty, "privacyIntro should not be empty")
         XCTAssertFalse(noData.isEmpty, "privacyNoDataDesc should not be empty")
         XCTAssertNotEqual(intro, noData, "privacy intro and no-data copy should not be duplicates")
+    }
+
+    // MARK: - 版权归属
+
+    /// 版权行必须署名本 App 的实际字号，且不能与隐私政策入口文案混用。
+    func testCopyrightNoticeNamesBrandAndYear() {
+        let copyright = L10n.copyright.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(copyright.isEmpty, "copyright should not be empty")
+        XCTAssertFalse(copyright.contains("Optional("), "copyright looks like a raw debug dump")
+        XCTAssertTrue(copyright.contains("EchoLinkLab"), "copyright should credit EchoLinkLab")
+        XCTAssertTrue(copyright.contains("2026"), "copyright should carry the year")
+        XCTAssertNotEqual(copyright, L10n.privacyPolicy, "copyright should not reuse the privacy label")
+    }
+
+    /// 11 个语种必须全部填写版权行，漏任一语种都会在该语言下显示空白。
+    func testCopyrightCoversAllElevenLanguages() throws {
+        let expected = #filePath.replacingOccurrences(
+            of: "DualMirrorRecorderTests/LocalizationTests.swift",
+            with: "DualMirrorRecorder/Localization.swift"
+        )
+        guard FileManager.default.fileExists(atPath: expected) else {
+            throw XCTSkip("Localization.swift source is not reachable here")
+        }
+        let source = try String(contentsOfFile: expected, encoding: .utf8)
+        guard let line = source.split(separator: "\n").first(where: { $0.contains("static let copyright = t(") }) else {
+            return XCTFail("copyright key is missing from Localization.swift")
+        }
+        for label in ["zh:", "zhHant:", "en:", "de:", "fr:", "ja:", "ko:", "ar:", "es:", "pt:", "th:"] {
+            XCTAssertTrue(line.contains("\(label) \""), "copyright has no value for \(label)")
+        }
     }
 
     // MARK: - Bundle resources (11 languages)

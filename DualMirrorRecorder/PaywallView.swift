@@ -270,7 +270,9 @@ struct PaywallView: View {
     private enum LegalLinks {
         static let privacyPolicy = URL(string: "https://purelifelab.github.io/DualMirrorRecorder/privacy-policy.html")
         static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")
-        static let support = URL(string: "https://purelifelab.github.io/DualMirrorRecorder/privacy-policy.html")
+        /// 支持入口必须是可达的联系渠道（Guideline 3.1.2），不能只是隐私政策页的副本。
+        /// 这里复用隐私政策页公示的联系邮箱，用户在付费页可直接发邮件反馈问题。
+        static let support = URL(string: "mailto:simplelife_privacy@126.com?subject=DualView%20Camera")
     }
 
     // MARK: - Price Badge

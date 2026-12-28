@@ -673,6 +673,11 @@ struct RecordingSettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Text(L10n.copyright)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
             NavigationLink(destination: PrivacyPolicyView()) {
                 Text(L10n.privacyPolicy)
             }
@@ -734,6 +739,11 @@ struct PrivacyPolicyView: View {
                     sectionHeader(L10n.privacyNoAdsTitle)
                     Text(L10n.privacyNoAdsDesc)
                 }
+
+                Text(L10n.copyright)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .padding(.top, 4)
             }
             .padding()
         }
