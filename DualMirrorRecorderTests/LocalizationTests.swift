@@ -341,4 +341,292 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(AppLanguage.ar.legalPage("terms")?.lastPathComponent, "terms-ar.html")
         XCTAssertEqual(AppLanguage.en.legalPage("terms")?.lastPathComponent, "terms.html")
     }
+
+    // MARK: - What's New card
+
+    private static let whatsNewKeys = [
+        "whatsNewTitle",
+        "whatsNewBeautyTitle",
+        "whatsNewBeautyBody",
+        "whatsNewLanguageTitle",
+        "whatsNewLanguageBody",
+        "whatsNewPermissionTitle",
+        "whatsNewPermissionBody",
+        "whatsNewAction"
+    ]
+
+    /// 更新卡片在当前语言下的每条文案都必须已填，漏语种会直接显示空白。
+    func testWhatsNewStringsAreNonEmpty() {
+        let keys: [(String, String)] = [
+            ("whatsNewTitle", L10n.whatsNewTitle),
+            ("whatsNewBeautyTitle", L10n.whatsNewBeautyTitle),
+            ("whatsNewBeautyBody", L10n.whatsNewBeautyBody),
+            ("whatsNewLanguageTitle", L10n.whatsNewLanguageTitle),
+            ("whatsNewLanguageBody", L10n.whatsNewLanguageBody),
+            ("whatsNewPermissionTitle", L10n.whatsNewPermissionTitle),
+            ("whatsNewPermissionBody", L10n.whatsNewPermissionBody),
+            ("whatsNewAction", L10n.whatsNewAction)
+        ]
+        for (name, value) in keys {
+            XCTAssertFalse(
+                value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "\(name) should not be empty"
+            )
+            XCTAssertFalse(value.contains("Optional("), "\(name) looks like a raw debug dump")
+        }
+    }
+
+    /// 三条卖点与按钮在同一语言下不应出现重复文案，避免复制粘贴错位。
+    func testWhatsNewHighlightsAreDistinct() {
+        let titles = [
+            L10n.whatsNewBeautyTitle,
+            L10n.whatsNewLanguageTitle,
+            L10n.whatsNewPermissionTitle
+        ]
+        XCTAssertEqual(Set(titles).count, titles.count, "three update highlights need distinct titles")
+        let bodies = [
+            L10n.whatsNewBeautyBody,
+            L10n.whatsNewLanguageBody,
+            L10n.whatsNewPermissionBody
+        ]
+        XCTAssertEqual(Set(bodies).count, bodies.count, "three update highlights need distinct bodies")
+        XCTAssertNotEqual(L10n.whatsNewAction, L10n.onboardingStart, "卡片按钮与引导页按钮各自独立")
+    }
+
+    /// 美颜说明里的入口必须与设置页的实际分区名称逐字一致，否则用户照着找不到开关。
+    func testWhatsNewBeautyHintNamesTheRealSettingsEntry() {
+        let body = L10n.whatsNewBeautyBody
+        XCTAssertTrue(body.contains(L10n.settings), "入口应写到「\(L10n.settings)」：\(body)")
+        XCTAssertTrue(body.contains(L10n.beauty), "入口应写到「\(L10n.beauty)」：\(body)")
+    }
+
+    /// 八条文案在源文件里必须 11 个语种全填，且非英语语种不能照抄英文占位。
+    func testWhatsNewCopyCoversAllElevenLanguages() throws {
+        let source = try localizationSource()
+        let scripts: [(label: String, ranges: [ClosedRange<UInt32>])] = [
+            ("zh", [0x4E00...0x9FFF]),
+            ("zhHant", [0x4E00...0x9FFF]),
+            ("en", [0x0041...0x005A, 0x0061...0x007A]),
+            ("de", [0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F]),
+            ("fr", [0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F]),
+            ("es", [0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F]),
+            ("pt", [0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F]),
+            ("ja", [0x3040...0x30FF, 0x4E00...0x9FFF]),
+            ("ko", [0xAC00...0xD7AF]),
+            ("ar", [0x0600...0x06FF]),
+            ("th", [0x0E00...0x0E7F])
+        ]
+        for key in Self.whatsNewKeys {
+            guard let arguments = Self.callArguments(in: source, declaration: "static let \(key) = t(") else {
+                return XCTFail("\(key) is missing from Localization.swift")
+            }
+            let values = Self.parseLabeledStrings(arguments)
+            let english = values["en"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            XCTAssertFalse(english.isEmpty, "\(key) has an empty English value")
+            for (label, ranges) in scripts {
+                guard let value = values[label] else {
+                    XCTFail("\(key) has no \(label) value")
+                    continue
+                }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                XCTAssertFalse(trimmed.isEmpty, "\(key) has an empty \(label) value")
+                XCTAssertTrue(
+                    Self.containsAny(trimmed, ranges: ranges),
+                    "\(key)/\(label) does not look like the expected script: \(value)"
+                )
+                if label != "en" {
+                    XCTAssertNotEqual(trimmed, english, "\(key)/\(label) just repeats the English copy")
+                }
+            }
+        }
+    }
+
+    // MARK: - Localization.swift source helpers
+
+    private func localizationSource() throws -> String {
+        let path = #filePath.replacingOccurrences(
+            of: "DualMirrorRecorderTests/LocalizationTests.swift",
+            with: "DualMirrorRecorder/Localization.swift"
+        )
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw XCTSkip("Localization.swift source is not reachable here")
+        }
+        return try String(contentsOfFile: path, encoding: .utf8)
+    }
+
+    /// 取出 `static let key = t(` 之后的整段实参（跳过字符串字面量里的括号）。
+    private static func callArguments(in source: String, declaration: String) -> String? {
+        guard let head = source.range(of: declaration) else { return nil }
+        let characters = Array(source[head.upperBound...])
+        var depth = 1
+        var inString = false
+        var escaped = false
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                }
+            } else if character == "\"" {
+                inString = true
+            } else if character == "(" {
+                depth += 1
+            } else if character == ")" {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            index += 1
+        }
+        guard depth == 0 else { return nil }
+        return String(characters[0..<index])
+    }
+
+    /// 把 `zh: "…", zhHant: "…"` 形式的实参解析成「语种标签 -> 文案」字典。
+    private static func parseLabeledStrings(_ arguments: String) -> [String: String] {
+        let labels = ["zh", "zhHant", "en", "de", "fr", "ja", "ko", "ar", "es", "pt", "th"]
+        var result: [String: String] = [:]
+        for label in labels {
+            guard let head = arguments.range(of: "\(label): \"") else { continue }
+            var index = head.upperBound
+            var value = ""
+            var escaped = false
+            while index < arguments.endIndex {
+                let character = arguments[index]
+                if escaped {
+                    value.append(character == "n" ? "\n" : character)
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    break
+                } else {
+                    value.append(character)
+                }
+                index = arguments.index(after: index)
+            }
+            result[label] = value
+        }
+        return result
+    }
+
+    private static func containsAny(_ text: String, ranges: [ClosedRange<UInt32>]) -> Bool {
+        for scalar in text.unicodeScalars where ranges.contains(where: { $0.contains(scalar.value) }) {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - WhatsNewState
+
+    private func makeScratchDefaults() -> UserDefaults {
+        let suite = "WhatsNewStateTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+        }
+        return defaults
+    }
+
+    /// 升级路径：记录版本与当前版本不一致时展示一次，看过后同版本不再打扰。
+    func testWhatsNewShowsOncePerVersion() {
+        let defaults = makeScratchDefaults()
+        XCTAssertTrue(
+            WhatsNewState.shouldShow(version: "1.4.0", defaults: defaults),
+            "老版本升级上来应该看到一次更新卡片"
+        )
+        WhatsNewState.markSeen(version: "1.4.0", defaults: defaults)
+        XCTAssertFalse(
+            WhatsNewState.shouldShow(version: "1.4.0", defaults: defaults),
+            "同一次启动之后重复打开不应再弹"
+        )
+        XCTAssertTrue(
+            WhatsNewState.shouldShow(version: "1.5.0", defaults: defaults),
+            "下一次升级仍然提示"
+        )
+    }
+
+    /// 版本号读不到（异常构建）时宁可不弹，也不要每次启动都弹。
+    func testWhatsNewStaysQuietWithoutVersion() {
+        let defaults = makeScratchDefaults()
+        XCTAssertFalse(WhatsNewState.shouldShow(version: "", defaults: defaults))
+        XCTAssertFalse(WhatsNewState.shouldShow(version: "   ", defaults: defaults))
+        WhatsNewState.markSeen(version: "", defaults: defaults)
+        XCTAssertNil(defaults.string(forKey: WhatsNewState.seenVersionKey))
+    }
+
+    /// markSeen 默认写入当前构建的版本号，收尾后当前版本不再展示。
+    func testWhatsNewMarkSeenUsesCurrentVersion() {
+        let defaults = makeScratchDefaults()
+        let version = WhatsNewState.currentVersion
+        XCTAssertFalse(version.isEmpty, "构建里应该读得到 CFBundleShortVersionString")
+        WhatsNewState.markSeen(defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: WhatsNewState.seenVersionKey), version)
+        XCTAssertFalse(WhatsNewState.shouldShow(defaults: defaults))
+        WhatsNewState.reset(defaults: defaults)
+        XCTAssertNil(defaults.string(forKey: WhatsNewState.seenVersionKey))
+    }
+
+    /// 全新安装先走首次引导，引导完成即记录版本，不会再叠加更新卡片。
+    func testFreshInstallFinishesWithGuideAndNoCard() {
+        let defaults = makeScratchDefaults()
+        XCTAssertTrue(OnboardingState.shouldShow(defaults: defaults), "全新安装应该显示首次引导")
+        OnboardingState.markCompleted(defaults: defaults)
+        WhatsNewState.markSeen(version: "1.4.0", defaults: defaults)
+        XCTAssertFalse(OnboardingState.shouldShow(defaults: defaults))
+        XCTAssertFalse(WhatsNewState.shouldShow(version: "1.4.0", defaults: defaults))
+    }
+
+    /// 已经用完引导的老用户（1.3.0 升级）只剩一次性卡片这一条提示路径。
+    func testUpgradingUserTakesTheCardPath() {
+        let defaults = makeScratchDefaults()
+        defaults.set(true, forKey: OnboardingState.completedKey)
+        XCTAssertFalse(OnboardingState.shouldShow(defaults: defaults), "已完成引导的用户不再看到引导页")
+        XCTAssertTrue(WhatsNewState.shouldShow(version: "1.4.0", defaults: defaults))
+    }
+
+    func testWhatsNewAndOnboardingKeysDoNotCollide() {
+        XCTAssertNotEqual(WhatsNewState.seenVersionKey, OnboardingState.completedKey)
+    }
+
+    /// 首次引导随 1.4.0 上线：更早装机的设备是老用户，走一次性更新卡片而不是重放三页引导。
+    func testLegacyInstallDetectionRoutesReturningUsersToTheCard() {
+        let reference = OnboardingState.firstGuideReleaseDate
+        XCTAssertEqual(
+            reference.timeIntervalSince1970,
+            1_798_387_200,
+            "门槛应为 2026-12-28 00:00（UTC+8），即 1.4.0 送审当天"
+        )
+        XCTAssertFalse(
+            OnboardingState.looksLikeLegacyInstall(installedOn: nil, reference: reference),
+            "读不到装机时间时按全新安装处理，保证新用户能看到引导"
+        )
+        XCTAssertFalse(
+            OnboardingState.looksLikeLegacyInstall(
+                installedOn: reference.addingTimeInterval(3_600),
+                reference: reference
+            ),
+            "引导上线之后装机的是新用户"
+        )
+        XCTAssertTrue(
+            OnboardingState.looksLikeLegacyInstall(
+                installedOn: reference.addingTimeInterval(-3_600),
+                reference: reference
+            ),
+            "引导上线之前装机的是老用户"
+        )
+    }
+
+    /// 升级会保留数据容器，因此沙盒里应该能读到 Documents 的创建时间，且不晚于当前时间。
+    func testCurrentInstallDateIsReadable() throws {
+        let date = try XCTUnwrap(
+            OnboardingState.currentInstallDate(),
+            "沙盒里应该能读到 Documents 的创建时间"
+        )
+        XCTAssertLessThanOrEqual(date.timeIntervalSinceNow, 120, "装机时间不应该落在未来")
+    }
 }

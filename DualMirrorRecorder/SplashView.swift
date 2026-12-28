@@ -30,6 +30,8 @@ struct RootView: View {
     @State private var splashActive: Bool
     @State private var showOnboarding: Bool
     @State private var pendingOnboarding: Bool
+    @State private var showWhatsNew: Bool
+    @State private var pendingWhatsNew: Bool
     @State private var didScheduleDismiss = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -50,9 +52,10 @@ struct RootView: View {
         if args.contains("-splashHold") { return false }
         return args.contains("-uiPreview")
             || args.contains("-uiPreviewGallery")
+            || args.contains("-uiPreviewOnboarding")
+            || args.contains("-uiPreviewWhatsNew")
             || args.contains("-autoSnapPhoto")
             || args.contains("-autoGalleryAfterSnap")
-            || args.contains("-uiPreviewOnboarding")
 #else
         return false
 #endif
@@ -72,6 +75,17 @@ struct RootView: View {
     private static var debugForceOnboarding: Bool {
 #if DEBUG
         return debugArguments.contains("-uiPreviewOnboarding")
+#else
+        return false
+#endif
+    }
+
+    /// Debug-only switch that forces the "what's new" card to show
+    /// (skipping the splash and the persisted version check). It also
+    /// suppresses the first-launch guide so screenshots stay isolated.
+    private static var debugForceWhatsNew: Bool {
+#if DEBUG
+        return debugArguments.contains("-uiPreviewWhatsNew")
 #else
         return false
 #endif
@@ -97,17 +111,41 @@ struct RootView: View {
         if Self.debugArguments.contains("-resetOnboarding") {
             OnboardingState.reset()
         }
+        if Self.debugArguments.contains("-resetWhatsNew") {
+            WhatsNewState.reset()
+        }
 #endif
         let skip = Self.debugSkipSplash
         let forceGuide = Self.debugForceOnboarding
-        let needsGuide = forceGuide || (!Self.debugSkipsOnboarding && OnboardingState.shouldShow())
+        let forceWhatsNew = Self.debugForceWhatsNew
+        // Devices that already ran an older build keep their data container, so
+        // an install date before the guide shipped means a returning user. Those
+        // users get the single "what's new" card instead of a replayed tour.
+        let isReturningUser = OnboardingState.looksLikeLegacyInstall()
+        // A forced "what's new" screenshot must stand on its own, so it takes
+        // precedence over the first-launch guide.
+        let needsGuide = !forceWhatsNew
+            && (forceGuide
+                || (!Self.debugSkipsOnboarding
+                    && OnboardingState.shouldShow()
+                    && !isReturningUser))
+        // Upgraders (and installs of this build that have not been launched
+        // yet) get the one-shot update card instead.
+        let needsWhatsNew = !needsGuide
+            && (forceWhatsNew || (!Self.debugSkipsOnboarding && WhatsNewState.shouldShow()))
+        let needsOverlay = needsGuide || needsWhatsNew
+
         let showGuideNow = skip && needsGuide
         let queueGuide = !skip && needsGuide
+        let showWhatsNewNow = skip && needsWhatsNew
+        let queueWhatsNew = !skip && needsWhatsNew
 
         _showSplash = State(initialValue: !skip)
-        _splashActive = State(initialValue: !skip || needsGuide)
+        _splashActive = State(initialValue: !skip || needsOverlay)
         _showOnboarding = State(initialValue: showGuideNow)
         _pendingOnboarding = State(initialValue: queueGuide)
+        _showWhatsNew = State(initialValue: showWhatsNewNow)
+        _pendingWhatsNew = State(initialValue: queueWhatsNew)
     }
 
     var body: some View {
@@ -126,10 +164,16 @@ struct RootView: View {
                     .transition(.opacity)
                     .zIndex(2)
             }
+
+            if showWhatsNew {
+                WhatsNewView(onFinish: finishWhatsNew)
+                    .transition(.opacity)
+                    .zIndex(2)
+            }
         }
         // Light status bar content while the light artwork / guide is visible,
         // dark (white status bar text) once the camera UI takes over.
-        .preferredColorScheme((showSplash || showOnboarding) ? .light : .dark)
+        .preferredColorScheme((showSplash || showOnboarding || showWhatsNew) ? .light : .dark)
         .onAppear(perform: scheduleDismiss)
     }
 
@@ -145,15 +189,20 @@ struct RootView: View {
                 showSplash = false
             }
             // Release the camera UI (and any pending permission prompt) only
-            // after the splash — and the first-launch guide, when queued — has
-            // fully faded out.
+            // after the splash — and the first-launch guide or the "what's new"
+            // card, when queued — has fully faded out.
             DispatchQueue.main.asyncAfter(deadline: .now() + fade) {
                 if pendingOnboarding {
                     pendingOnboarding = false
                     withAnimation(.easeInOut(duration: reduceMotion ? 0.15 : 0.35)) {
                         showOnboarding = true
                     }
-                } else if !showOnboarding {
+                } else if pendingWhatsNew {
+                    pendingWhatsNew = false
+                    withAnimation(.easeInOut(duration: reduceMotion ? 0.15 : 0.35)) {
+                        showWhatsNew = true
+                    }
+                } else if !showOnboarding && !showWhatsNew {
                     splashActive = false
                 }
             }
@@ -164,14 +213,37 @@ struct RootView: View {
     private func finishOnboarding() {
         guard showOnboarding else { return }
         OnboardingState.markCompleted()
+        // A fresh install has now been introduced to the app; remember this
+        // version so the update card only appears on a real upgrade.
+        WhatsNewState.markSeen()
         let fade: TimeInterval = reduceMotion ? 0.15 : 0.35
         withAnimation(.easeInOut(duration: fade)) {
             showOnboarding = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + fade) {
-            if !showOnboarding && !showSplash && !pendingOnboarding {
-                splashActive = false
-            }
+            releaseOverlayIfNeeded()
+        }
+    }
+
+    /// Called when the user taps the "got it" button on the update card.
+    private func finishWhatsNew() {
+        guard showWhatsNew else { return }
+        WhatsNewState.markSeen()
+        let fade: TimeInterval = reduceMotion ? 0.15 : 0.35
+        withAnimation(.easeInOut(duration: fade)) {
+            showWhatsNew = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + fade) {
+            releaseOverlayIfNeeded()
+        }
+    }
+
+    /// Lets the camera UI (and its first permission prompt) run once every
+    /// launch overlay is gone.
+    private func releaseOverlayIfNeeded() {
+        if !showSplash, !showOnboarding, !showWhatsNew,
+           !pendingOnboarding, !pendingWhatsNew {
+            splashActive = false
         }
     }
 }
