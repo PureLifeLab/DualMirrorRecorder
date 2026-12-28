@@ -44,6 +44,11 @@ struct PaywallView: View {
                 }
             }
             .onAppear {
+                // Paywall is the first point where StoreKit is needed (live App
+                // Store price, purchase, restore). Activating here — instead of
+                // at app launch — keeps the wireless-data prompt out of the
+                // splash / first-run onboarding.
+                purchaseManager.activateStoreKit()
                 Task { await purchaseManager.refreshPurchaseStatus() }
             }
         }
@@ -188,6 +193,12 @@ struct PaywallView: View {
             Text(L10n.priceTrustLine)
                 .font(.caption2)
                 .foregroundColor(.gray)
+
+            // 联网说明：加载价格、购买与恢复购买需联网，扣款由 App Store 完成
+            Text(L10n.paywallNetworkNote)
+                .font(.caption2)
+                .foregroundColor(.gray)
+                .multilineTextAlignment(.center)
 
             if let error = purchaseManager.purchaseError
                 ?? (PurchaseManager.allowsTestUnlock ? nil : purchaseManager.storeKitError) {

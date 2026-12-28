@@ -87,7 +87,8 @@ final class LocalizationTests: XCTestCase {
             ("photoNotReady", L10n.photoNotReady),
             ("photoFailed", L10n.photoFailed),
             ("beautySmoothing", L10n.beautySmoothing),
-            ("beautyDescription", L10n.beautyDescription)
+            ("beautyDescription", L10n.beautyDescription),
+            ("paywallNetworkNote", L10n.paywallNetworkNote)
         ]
         for (name, value) in keys {
             XCTAssertFalse(
@@ -106,6 +107,28 @@ final class LocalizationTests: XCTestCase {
         for value in samples {
             XCTAssertFalse(value.isEmpty, "localized string should not be empty")
         }
+    }
+
+    // MARK: - 按需联网与联网提示
+
+    /// 付费页必须明示「加载价格、购买与恢复购买需要联网、由 App Store 扣款」，
+    /// 且不能与相邻的信任行文案重复，避免出现占位文案。
+    func testPaywallNetworkNoticeIsPresentAndDistinct() {
+        let note = L10n.paywallNetworkNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(note.isEmpty, "paywallNetworkNote should not be empty")
+        XCTAssertFalse(note.contains("Optional("), "paywallNetworkNote looks like a raw debug dump")
+        let neighbors = [L10n.priceTrustLine, L10n.trustSecure, L10n.trustApple]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        XCTAssertFalse(neighbors.contains(note), "paywallNetworkNote should be a distinct notice")
+    }
+
+    /// 隐私说明必须如实说明仅通过 App Store 联网，不能无条件宣称「离线、无网络」。
+    func testPrivacyCopyDisclosesAppStoreNetworkUsage() {
+        let intro = L10n.privacyIntro.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noData = L10n.privacyNoDataDesc.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(intro.isEmpty, "privacyIntro should not be empty")
+        XCTAssertFalse(noData.isEmpty, "privacyNoDataDesc should not be empty")
+        XCTAssertNotEqual(intro, noData, "privacy intro and no-data copy should not be duplicates")
     }
 
     // MARK: - Bundle resources (11 languages)

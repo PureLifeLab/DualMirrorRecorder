@@ -510,8 +510,10 @@ struct ContentView: View {
                 if videoStatus == .authorized {
                     self.cameraManager.isReady = true
                     self.cameraManager.startCameraSession()
-                    // StoreKit setup is idempotent and already runs at app launch
-                    // (PurchaseManager.init -> setup), so no extra call here.
+                    // StoreKit stays dormant until the paywall is shown
+                    // (PurchaseManager.activateStoreKit). Touching it here
+                    // would make iOS show the "允许使用无线数据？" prompt on
+                    // the camera screen.
                 }
             }
         }

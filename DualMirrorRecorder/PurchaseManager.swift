@@ -66,15 +66,25 @@ class PurchaseManager: ObservableObject {
             UserDefaults.standard.removeObject(forKey: "isPro")
         }
 #endif
-        // Check cached state immediately for fast UI
+        // Check cached state immediately for fast UI.
+        // StoreKit is NOT activated here on purpose: the first network access
+        // makes iOS show the system "允许使用无线数据？" prompt. Activating at
+        // launch would surface that prompt on top of the splash / first-run
+        // onboarding, before the user shows any intent to pay.
         isPro = UserDefaults.standard.bool(forKey: "isPro")
-        setup()
     }
 
     // MARK: - Public API
 
-    /// Call on app launch. Safe to call multiple times.
-    func setup() {
+    /// Activate StoreKit on demand. Call when the paywall is shown, or before a
+    /// real purchase / restore. Safe to call multiple times.
+    ///
+    /// Deliberately lazy: StoreKit's product lookup and transaction queries open
+    /// a network connection, which triggers the system wireless-data permission
+    /// prompt on cellular devices. Keeping it out of app launch means first-run
+    /// onboarding and the camera stay prompt-free; the prompt only appears once
+    /// the user actually enters the paywall or buys/restores.
+    func activateStoreKit() {
         guard !didSetup else { return }
         didSetup = true
         listenForTransactions()
@@ -106,9 +116,13 @@ class PurchaseManager: ObservableObject {
     }
 
     /// Refresh purchase status — checks the latest transaction first, then falls
-    /// back to the full entitlement check. Call when the paywall appears or the
-    /// app returns to foreground.
+    /// back to the full entitlement check. Call when the app returns to foreground.
+    ///
+    /// No-op until StoreKit has been activated (paywall shown / purchase /
+    /// restore), so a foreground notification at launch cannot touch the
+    /// network and trigger the wireless-data prompt during onboarding.
     func refreshPurchaseStatus() async {
+        guard didSetup else { return }
         if let latestResult = await Transaction.latest(for: Self.productID),
            case .verified(let transaction) = latestResult,
            transaction.revocationDate == nil {
@@ -155,6 +169,12 @@ class PurchaseManager: ObservableObject {
             return
         }
 
+        // Real StoreKit purchase path only: activate on demand and make sure
+        // the product is available even if purchase() is invoked off-paywall.
+        activateStoreKit()
+        if product == nil {
+            await loadProduct()
+        }
         guard let product = product else {
             purchaseError = L10n.productNotAvailable
             return
@@ -194,6 +214,8 @@ class PurchaseManager: ObservableObject {
     /// Restore purchases
     func restorePurchases() async {
         guard !isLoading else { return }
+        // Restoring talks to the App Store, so activate StoreKit on demand.
+        activateStoreKit()
         isLoading = true
         purchaseError = nil
         restoreSuccess = false
