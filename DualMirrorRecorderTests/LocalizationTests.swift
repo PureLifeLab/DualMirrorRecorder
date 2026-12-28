@@ -310,4 +310,35 @@ final class LocalizationTests: XCTestCase {
         let actions = [L10n.onboardingSkip, L10n.onboardingNext, L10n.onboardingStart]
         XCTAssertEqual(Set(actions).count, actions.count, "skip / next / start labels should be distinct")
     }
+
+    // MARK: - Legal pages
+
+    /// 法务页已迁到 EchoLinkLab 的公开仓库，App 内链接不应再指回旧的 purelifelab 页面。
+    func testLegalPagesHostedByPublicEchoLinkLabSite() {
+        let url = AppLanguage.en.legalPage("privacy-policy")
+        XCTAssertNotNil(url)
+        XCTAssertEqual(url?.host, "echolinklab.github.io")
+        XCTAssertEqual(url?.path, "/privacy/dualview/privacy-policy.html")
+        XCTAssertFalse(url?.absoluteString.contains("purelifelab") ?? true, "legacy host must be gone")
+    }
+
+    /// 十一种语言各自落到独立文件：英文无后缀，其余用 <doc>-<lang>.html。
+    func testLegalPageMapsEverySupportedLanguage() {
+        var paths = Set<String>()
+        for language in AppLanguage.allCases {
+            let url = language.legalPage("privacy-policy")
+            XCTAssertNotNil(url, "\(language.rawValue) should build a URL")
+            let expected = "/privacy/dualview/privacy-policy\(language == .en ? "" : "-\(language.rawValue)").html"
+            XCTAssertEqual(url?.path, expected, "wrong file name for \(language.rawValue)")
+            paths.insert(url?.absoluteString ?? "")
+        }
+        XCTAssertEqual(paths.count, AppLanguage.allCases.count, "each language needs its own page")
+    }
+
+    /// support / terms 与 privacy-policy 使用同一套命名规则。
+    func testLegalPageDocumentsFollowNamingRule() {
+        XCTAssertEqual(AppLanguage.th.legalPage("support")?.lastPathComponent, "support-th.html")
+        XCTAssertEqual(AppLanguage.ar.legalPage("terms")?.lastPathComponent, "terms-ar.html")
+        XCTAssertEqual(AppLanguage.en.legalPage("terms")?.lastPathComponent, "terms.html")
+    }
 }

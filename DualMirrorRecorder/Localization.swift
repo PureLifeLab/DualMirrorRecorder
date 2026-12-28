@@ -45,6 +45,19 @@ enum AppLanguage: String, CaseIterable {
     }
 }
 
+extension AppLanguage {
+    /// EchoLinkLab 公开法务站（GitHub Pages: echolinklab/privacy）。
+    /// 目录名与 echolinklab.com 上的应用 slug 一致，每种语言一个静态文件：
+    /// 英文无后缀，其余语种为 `<doc>-<rawValue>.html`。
+    static let legalSiteBase = "https://echolinklab.github.io/privacy"
+
+    /// 当前语种对应的法务页地址（privacy-policy / support / terms）。
+    func legalPage(_ document: String, app: String = "dualview") -> URL? {
+        let suffix = self == .en ? "" : "-\(rawValue)"
+        return URL(string: "\(AppLanguage.legalSiteBase)/\(app)/\(document)\(suffix).html")
+    }
+}
+
 /// Localization helper - Simplified Chinese for zh (except Traditional locales),
 /// Traditional Chinese (zh-Hant / zh-TW / zh-HK / zh-MO), German / French /
 /// Japanese / Korean / Arabic / Spanish / Portuguese / Thai for matching
