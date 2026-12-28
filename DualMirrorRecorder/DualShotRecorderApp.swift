@@ -9,7 +9,7 @@ struct DualMirrorRecorderApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
                 .environmentObject(purchaseManager)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     // Re-check purchase status when app returns to foreground

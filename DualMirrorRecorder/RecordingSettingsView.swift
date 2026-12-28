@@ -10,8 +10,8 @@ struct RecordingSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     // Local state to reduce SwiftUI updates
-    @State private var localBeautyEnabled: Bool = false
-    @State private var localBeautyIntensity: Float = 0.5
+    @State private var localBeautyEnabled: Bool = BeautyFilterManager.defaultBeautyEnabled
+    @State private var localBeautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity
     @State private var localNaturalFilterEnabled: Bool = false
     @State private var localFilterStyleID: String = FilterStyle.original.rawValue
     @State private var localEyeBrighten: Bool = false
@@ -177,33 +177,33 @@ struct RecordingSettingsView: View {
     
     private var beautySection: some View {
         Section {
-            // 美颜磨皮
-            HStack {
-                Toggle(L10n.beautySmoothing, isOn: Binding(
-                    get: { localBeautyEnabled },
-                    set: { newValue in
-                        if newValue && !purchaseManager.isPro {
-                            showPaywall = true
-                        } else {
-                            localBeautyEnabled = newValue
-                        }
-                    }
-                ))
-                if !purchaseManager.isPro {
-                    Image(systemName: "lock.fill")
-                        .foregroundColor(.orange)
-                        .font(.caption)
-                }
-            }
+            // 美颜磨皮：基础人脸美颜对所有用户开放且默认开启，可随时关闭
+            Toggle(L10n.beautySmoothing, isOn: $localBeautyEnabled)
 
-            if localBeautyEnabled && purchaseManager.isPro {
+            if localBeautyEnabled {
                 HStack {
                     Text(L10n.intensity)
                     Slider(value: $localBeautyIntensity, in: 0...1, step: 0.1)
-                    Text("\(Int(localBeautyIntensity * 100))%")
+                        .disabled(!purchaseManager.isPro)
+                        .opacity(purchaseManager.isPro ? 1 : 0.4)
+                    Text("\(Int((localBeautyIntensity * 100).rounded()))%")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .frame(width: 40)
+                    if !purchaseManager.isPro {
+                        Image(systemName: "lock.fill")
+                            .foregroundColor(.orange)
+                            .font(.caption)
+                    }
+                }
+                .overlay {
+                    if !purchaseManager.isPro {
+                        Button(action: { showPaywall = true }) {
+                            Color.clear
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
 

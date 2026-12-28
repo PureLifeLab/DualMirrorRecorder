@@ -685,6 +685,121 @@ final class CoreLogicTests: XCTestCase {
         return buffer
     }
 
+    // MARK: - Beauty defaults & preset Pro gating
+
+    func testBeautyDefaultsAreEnabledAndModerate() {
+        XCTAssertTrue(BeautyFilterManager.defaultBeautyEnabled)
+        XCTAssertEqual(BeautyFilterManager.defaultBeautyIntensity, 0.4, accuracy: 0.0001)
+        // 默认强度必须与设置页 Slider 的 step: 0.1 对齐，避免首次打开显示非整十百分比。
+        let scaled = BeautyFilterManager.defaultBeautyIntensity * 10
+        XCTAssertEqual(scaled, scaled.rounded(), accuracy: 0.0001)
+    }
+
+    func testNeedsProcessingReflectsBeautyAndProItems() {
+        XCTAssertFalse(BeautyFilterManager.needsProcessing(BeautyFilterManager.Settings()))
+        XCTAssertTrue(BeautyFilterManager.needsProcessing(
+            BeautyFilterManager.Settings(beautyEnabled: true, beautyIntensity: 0.4)
+        ))
+
+        var filter = BeautyFilterManager.Settings()
+        filter.filterEnabled = true
+        XCTAssertTrue(BeautyFilterManager.needsProcessing(filter))
+
+        var retouch = BeautyFilterManager.Settings()
+        retouch.eyeBrightenEnabled = true
+        XCTAssertTrue(BeautyFilterManager.needsProcessing(retouch))
+
+        var background = BeautyFilterManager.Settings()
+        background.backgroundMode = .blur
+        XCTAssertTrue(BeautyFilterManager.needsProcessing(background))
+    }
+
+    func testRecordingPresetDefaultsEnableBasicBeautyWithoutProRequirement() {
+        let preset = RecordingPreset(
+            name: "free",
+            resolution: .r1080P,
+            frameRate: .fps30,
+            codec: .h264,
+            bitrate: .medium,
+            stabilizeVideo: false,
+            showWatermark: false,
+            watermarkText: ""
+        )
+        XCTAssertTrue(preset.beautyEnabled)
+        XCTAssertEqual(preset.beautyIntensity, BeautyFilterManager.defaultBeautyIntensity, accuracy: 0.0001)
+        // 仅启用基础美颜的预设不应再要求 Pro。
+        XCTAssertFalse(preset.requiresPro)
+
+        let filterPreset = RecordingPreset(name: "filter", stabilizeVideo: false, naturalFilterEnabled: true)
+        XCTAssertTrue(filterPreset.requiresPro)
+    }
+
+    // MARK: - Test-build Pro unlock
+
+    @MainActor
+    func testTestBuildUnlockEnvironmentInDebug() {
+        // 单测以 Debug 配置运行，应视为测试构建并允许点击购买直接解锁。
+        XCTAssertTrue(PurchaseManager.allowsTestUnlock)
+        // 模拟器上的调试包不携带 TestFlight / 开发描述文件，不应被识别为对应真机包。
+        XCTAssertFalse(PurchaseManager.isTestFlightBuild)
+        XCTAssertFalse(PurchaseManager.isDevelopmentSignedBuild)
+    }
+
+    @MainActor
+    func testPurchaseUnlocksProDirectlyInTestBuild() async {
+        let manager = PurchaseManager.shared
+        let defaults = UserDefaults.standard
+        let previousIsPro = manager.isPro
+        let previousStored = defaults.bool(forKey: "isPro")
+        defer {
+            manager.isPro = previousIsPro
+            defaults.set(previousStored, forKey: "isPro")
+        }
+
+        manager.isPro = false
+        manager.purchaseError = nil
+        defaults.set(false, forKey: "isPro")
+
+        await manager.purchase()
+
+        // 测试版点击购买：不依赖 StoreKit 商品，直接进入真实购买成功后的 Pro 状态。
+        XCTAssertTrue(manager.isPro)
+        XCTAssertTrue(defaults.bool(forKey: "isPro"))
+        XCTAssertNil(manager.purchaseError)
+        XCTAssertFalse(manager.isLoading)
+        // 测试解锁不伪造支付金额。
+        XCTAssertNil(manager.paidPrice)
+    }
+
+    // MARK: - OnboardingState（首次安装引导只显示一次）
+
+    func testOnboardingShowsOnceUntilCompletedOrReset() throws {
+        let suiteName = "OnboardingStateTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 全新安装：尚未有完成标记 → 应展示引导。
+        XCTAssertNil(defaults.object(forKey: OnboardingState.completedKey))
+        XCTAssertTrue(OnboardingState.shouldShow(defaults: defaults))
+
+        // 点击「跳过」/「开始使用」后标记完成 → 不再展示。
+        OnboardingState.markCompleted(defaults: defaults)
+        XCTAssertEqual(defaults.bool(forKey: OnboardingState.completedKey), true)
+        XCTAssertFalse(OnboardingState.shouldShow(defaults: defaults))
+        // 持久化到同一 suite（重新取实例仍为已完成）。
+        let reread = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        XCTAssertFalse(OnboardingState.shouldShow(defaults: reread))
+
+        // 重复标记是幂等的。
+        OnboardingState.markCompleted(defaults: defaults)
+        XCTAssertFalse(OnboardingState.shouldShow(defaults: defaults))
+
+        // 重置后恢复为首次状态，且键被真正移除。
+        OnboardingState.reset(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: OnboardingState.completedKey))
+        XCTAssertTrue(OnboardingState.shouldShow(defaults: defaults))
+    }
+
     /// 读取 CGImage 中 (x, y)（左上原点）像素的 RGB 值。
     private func rgb(of image: CGImage, x: Int, y: Int) -> (r: Int, b: Int) {
         let w = image.width

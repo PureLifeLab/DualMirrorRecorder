@@ -151,6 +151,11 @@ struct PaywallView: View {
 
     // MARK: - Buttons
 
+    /// 测试版本（DEBUG / TestFlight）点击购买即直接解锁，不依赖 StoreKit 商品是否已加载。
+    private var purchaseBlockedByMissingProduct: Bool {
+        purchaseManager.product == nil && !PurchaseManager.allowsTestUnlock
+    }
+
     private var buttonsSection: some View {
         VStack(spacing: 8) {
             Button(action: {
@@ -160,7 +165,7 @@ struct PaywallView: View {
                     if purchaseManager.isLoading {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                    } else if purchaseManager.product == nil {
+                    } else if purchaseBlockedByMissingProduct {
                         Text(L10n.loadingProduct)
                             .font(.headline)
                     } else {
@@ -175,16 +180,17 @@ struct PaywallView: View {
                 )
                 .foregroundColor(.white)
                 .cornerRadius(14)
-                .opacity(purchaseManager.product == nil ? 0.6 : 1.0)
+                .opacity(purchaseBlockedByMissingProduct ? 0.6 : 1.0)
             }
-            .disabled(purchaseManager.isLoading || purchaseManager.product == nil)
+            .disabled(purchaseManager.isLoading || purchaseBlockedByMissingProduct)
 
             // Trust line
             Text(L10n.priceTrustLine)
                 .font(.caption2)
                 .foregroundColor(.gray)
 
-            if let error = purchaseManager.purchaseError ?? purchaseManager.storeKitError {
+            if let error = purchaseManager.purchaseError
+                ?? (PurchaseManager.allowsTestUnlock ? nil : purchaseManager.storeKitError) {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)

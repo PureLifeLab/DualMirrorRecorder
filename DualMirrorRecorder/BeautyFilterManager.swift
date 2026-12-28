@@ -17,6 +17,13 @@ import os.log
 /// 6. 全部端侧计算（Vision + CoreImage），无网络、无第三方 SDK —— 符合隐私承诺
 class BeautyFilterManager {
 
+    // MARK: - Defaults
+
+    /// 开箱默认的基础人像美颜：首次安装即开启、强度温和（仅作用于检测到的人脸）。
+    /// 用户可在设置页随时关闭；已显式关闭过的用户沿用其持久化选择。
+    static let defaultBeautyEnabled = true
+    static let defaultBeautyIntensity: Float = 0.4
+
     // MARK: - Settings
 
     /// Thread-safe snapshot of user-facing toggles. The sampleBuffer delegate

@@ -150,8 +150,8 @@ class CameraManager: NSObject, ObservableObject {
         processingProgress = min(1.0, exportProgressBase + local * exportProgressWeight)
     }
     @Published var currentAspectRatio: AspectRatioTemplate = .original
-    @Published var beautyEnabled = false
-    @Published var beautyIntensity: Float = 0.5
+    @Published var beautyEnabled = BeautyFilterManager.defaultBeautyEnabled
+    @Published var beautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity
     @Published var naturalFilterEnabled = false
     /// Filter style key (FilterStyle.rawValue). Defaults to "original".
     @Published var filterStyleID: String = FilterStyle.original.rawValue
@@ -273,6 +273,10 @@ class CameraManager: NSObject, ObservableObject {
     override init() {
         super.init()
         restoreBeautySettings()
+        // 把恢复出来的（或首启默认的）美颜设置写入 beautyFilterManager。
+        // 之前只在设置页点 Done / 应用预设时才同步，启动后 manager 一直停在默认全关，
+        // 默认开启美颜以及重启后恢复美颜都会失效。此时预览层尚未创建，async 中的可选链为空操作。
+        syncBeautySettings()
         let elapsed = Date().timeIntervalSince(cmInitTime)
         os_log("[Startup] CameraManager.init done after %{public}.3fs", log: startupLog, type: .info, elapsed)
     }
@@ -281,9 +285,12 @@ class CameraManager: NSObject, ObservableObject {
 
     private func restoreBeautySettings() {
         let d = UserDefaults.standard
-        beautyEnabled = d.bool(forKey: "beautyEnabled")
+        // 首次安装没有该键 → 走默认开启；用户关闭过（持久化为 false）→ 尊重用户选择。
+        beautyEnabled = (d.object(forKey: "beautyEnabled") as? Bool) ?? BeautyFilterManager.defaultBeautyEnabled
         if d.object(forKey: "beautyIntensity") != nil {
             beautyIntensity = Float(d.double(forKey: "beautyIntensity"))
+        } else {
+            beautyIntensity = BeautyFilterManager.defaultBeautyIntensity
         }
         naturalFilterEnabled = d.bool(forKey: "naturalFilterEnabled")
         filterStyleID = d.string(forKey: "filterStyleID") ?? FilterStyle.original.rawValue
@@ -736,8 +743,8 @@ class CameraManager: NSObject, ObservableObject {
                     pipPreviewView.layer.addSublayer(pipRenderLayer)
                     self.beautyOverlayLayer = pipRenderLayer
                     self.pipCameraPreviewLayer = pipPreviewLayer
-                    // Default: show hardware preview, hide overlay until beauty is on
-                    let needsBeauty = self.isBeautyActive
+                    // 按生效快照决定：需要美颜/滤镜时用 overlay，否则用硬件预览层
+                    let needsBeauty = BeautyFilterManager.needsProcessing(self.effectiveBeautySnapshot())
                     pipPreviewLayer.isHidden = needsBeauty
                     pipRenderLayer.isHidden = !needsBeauty
 
@@ -979,8 +986,10 @@ class CameraManager: NSObject, ObservableObject {
         }
 
         let isPro = PurchaseManager.shared.isPro
-        let snapshot = beautySnapshotForBake()
-        let applyEffects = isPro && BeautyFilterManager.needsProcessing(snapshot)
+        let snapshot = effectiveBeautySnapshot()
+        // 基础人像美颜对所有用户生效（默认开启）；滤镜/精修/抠像等进阶效果已在
+        // effectiveBeautySnapshot 中按 Pro 剥离，这里只看是否还有任何需要处理的效果。
+        let applyEffects = BeautyFilterManager.needsProcessing(snapshot)
         let canvas = PhotoComposer.outputSize(for: settings.resolution)
         let layout = isRecording ? recordingLayout : currentLayout
         let swapped = isRecording ? recordingSwapped : isCamerasSwapped
@@ -1077,33 +1086,34 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func syncBeautySettings() {
-        let style = FilterStyle(rawValue: filterStyleID) ?? .original
-        let filterEnabled = naturalFilterEnabled || style != .original
-        beautyFilterManager.updateSettings(BeautyFilterManager.Settings(
-            beautyEnabled: beautyEnabled,
-            beautyIntensity: beautyIntensity,
-            filterEnabled: filterEnabled,
-            filterStyleID: style.rawValue,
-            eyeBrightenEnabled: eyeBrightenEnabled,
-            lipTintEnabled: lipTintEnabled,
-            teethWhitenEnabled: teethWhitenEnabled,
-            retouchIntensity: retouchIntensity,
-            backgroundMode: backgroundMode
-        ))
+        // 实时预览与导出烘焙共用同一份生效快照（非 Pro 已剥离进阶效果，见 effectiveBeautySnapshot）。
+        let snapshot = effectiveBeautySnapshot()
+        beautyFilterManager.updateSettings(snapshot)
         persistBeautySettings()
         // Toggle between hardware preview layer and beauty overlay based on settings
+        let needsBeauty = BeautyFilterManager.needsProcessing(snapshot)
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let needsBeauty = self.beautyEnabled
-                || self.naturalFilterEnabled
-                || style != .original
-                || self.eyeBrightenEnabled
-                || self.lipTintEnabled
-                || self.teethWhitenEnabled
-                || self.backgroundMode != .off
             self.pipCameraPreviewLayer?.isHidden = needsBeauty
             self.beautyOverlayLayer?.isHidden = !needsBeauty
         }
+    }
+
+    /// 实际生效的美颜设置快照（预览与导出共用）。
+    /// 基础人像美颜（脸部分区磨皮 + 美白/调色）对全部用户开放且默认开启；
+    /// 滤镜风格、局部精修、虚拟背景仍为 Pro 能力，未解锁时在此统一剥离，
+    /// 避免「预览有、导出没有」或「Pro 过期后仍免费使用」的不一致。
+    /// 注意：仅清洗生效快照，原始字段仍由 persistBeautySettings 原样持久化。
+    func effectiveBeautySnapshot() -> BeautyFilterManager.Settings {
+        var s = beautySnapshotForBake()
+        guard !PurchaseManager.shared.isPro else { return s }
+        s.filterEnabled = false
+        s.filterStyleID = FilterStyle.original.rawValue
+        s.eyeBrightenEnabled = false
+        s.lipTintEnabled = false
+        s.teethWhitenEnabled = false
+        s.backgroundMode = .off
+        return s
     }
 
     /// 当前美颜/滤镜/背景设置的快照，供录制后烘片（EffectBaker）使用。
@@ -1173,8 +1183,8 @@ class CameraManager: NSObject, ObservableObject {
             }
         }
 
-        // Refresh visibility based on current beauty settings
-        let needsBeauty = isBeautyActive
+        // Refresh visibility based on current effective beauty settings
+        let needsBeauty = BeautyFilterManager.needsProcessing(effectiveBeautySnapshot())
         pipCameraPreviewLayer?.isHidden = needsBeauty
         renderLayer.isHidden = !needsBeauty
 
@@ -1542,10 +1552,11 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         settings currentSettings: RecordingSettings,
         layout: RecordingLayout
     ) async {
-        let snapshot = beautySnapshotForBake()
+        let snapshot = effectiveBeautySnapshot()
         let pro = PurchaseManager.shared.isPro
-        // 与字幕一致：未解锁 Pro 时不烘入美颜/滤镜/虚拟背景。
-        let effectsOn = pro && BeautyFilterManager.needsProcessing(snapshot)
+        // 基础人像美颜对所有用户烘入（默认开启）；滤镜/精修/抠像等进阶项已由
+        // effectiveBeautySnapshot 按 Pro 剥离；字幕保持仅 Pro。
+        let effectsOn = BeautyFilterManager.needsProcessing(snapshot)
         let wantCaptions = captionsEnabled && pro
 
         let compositeOn = currentSettings.saveCompositeVideo && rearURL != nil && selfieURL != nil

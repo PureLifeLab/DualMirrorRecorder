@@ -1,16 +1,17 @@
 import XCTest
+import UIKit
 @testable import DualMirrorRecorder
 
-/// 本地化与 10 语种（含繁体中文）相关的回归测试。
+/// 本地化与 11 语种（含繁体中文、泰语）相关的回归测试。
 final class LocalizationTests: XCTestCase {
 
     // MARK: - AppLanguage
 
-    func testAllCasesCountIsTen() {
-        XCTAssertEqual(AppLanguage.allCases.count, 10)
+    func testAllCasesCountIsEleven() {
+        XCTAssertEqual(AppLanguage.allCases.count, 11)
         XCTAssertEqual(
             Set(AppLanguage.allCases),
-            Set([.en, .zhHans, .zhHant, .de, .fr, .ja, .ko, .ar, .es, .pt])
+            Set([.en, .zhHans, .zhHant, .de, .fr, .ja, .ko, .ar, .es, .pt, .th])
         )
     }
 
@@ -30,8 +31,8 @@ final class LocalizationTests: XCTestCase {
     func testResolveOtherSupportedLocales() {
         let cases: [(String, AppLanguage)] = [
             ("de-DE", .de), ("fr-FR", .fr), ("ja-JP", .ja), ("ko-KR", .ko),
-            ("ar-SA", .ar), ("es-ES", .es), ("pt-BR", .pt), ("en-US", .en),
-            ("EN", .en)
+            ("ar-SA", .ar), ("es-ES", .es), ("pt-BR", .pt), ("th-TH", .th),
+            ("th", .th), ("TH", .th), ("en-US", .en), ("EN", .en)
         ]
         for (id, expected) in cases {
             XCTAssertEqual(AppLanguage.resolve(id), expected, "unexpected mapping for \(id)")
@@ -52,7 +53,7 @@ final class LocalizationTests: XCTestCase {
                 language: lang,
                 zh: "简体", zhHant: "繁體", en: "English", de: "Deutsch",
                 fr: "Français", ja: "日本語", ko: "한국어", ar: "العربية",
-                es: "Español", pt: "Português"
+                es: "Español", pt: "Português", th: "ไทย"
             )
         }
         XCTAssertEqual(lookup(.zhHans), "简体")
@@ -65,6 +66,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(lookup(.ar), "العربية")
         XCTAssertEqual(lookup(.es), "Español")
         XCTAssertEqual(lookup(.pt), "Português")
+        XCTAssertEqual(lookup(.th), "ไทย")
     }
 
     func testNewlyAddedLocalizedKeysAreNonEmpty() {
@@ -83,7 +85,9 @@ final class LocalizationTests: XCTestCase {
             ("photo", L10n.photo),
             ("photoSaved", L10n.photoSaved),
             ("photoNotReady", L10n.photoNotReady),
-            ("photoFailed", L10n.photoFailed)
+            ("photoFailed", L10n.photoFailed),
+            ("beautySmoothing", L10n.beautySmoothing),
+            ("beautyDescription", L10n.beautyDescription)
         ]
         for (name, value) in keys {
             XCTAssertFalse(
@@ -104,20 +108,55 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    // MARK: - Bundle resources (Traditional Chinese)
+    // MARK: - Bundle resources (11 languages)
 
-    func testBundleContainsAllTenLocalizations() {
-        let expected: Set<String> = ["en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt"]
+    func testBundleContainsAllElevenLocalizations() {
+        let expected: Set<String> = ["en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt", "th"]
         let actual = Set(Bundle.main.localizations)
         for loc in expected {
             XCTAssertTrue(actual.contains(loc), "missing localization: \(loc)")
         }
     }
 
-    func testInfoPlistDeclaresAllTenLocalizations() {
+    func testInfoPlistDeclaresAllElevenLocalizations() {
         let declared = Set(Bundle.main.object(forInfoDictionaryKey: "CFBundleLocalizations") as? [String] ?? [])
-        let expected: Set<String> = ["en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt"]
+        let expected: Set<String> = ["en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt", "th"]
         XCTAssertEqual(declared, expected)
+    }
+
+    func testThaiDisplayNameAndUsageStrings() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "th", ofType: "lproj"))
+        let thBundle = try XCTUnwrap(Bundle(path: path))
+
+        let displayName = thBundle.localizedString(
+            forKey: "CFBundleDisplayName", value: nil, table: "InfoPlist"
+        )
+        XCTAssertEqual(displayName, "DualView Camera")
+
+        let cameraUsage = thBundle.localizedString(
+            forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(cameraUsage.isEmpty)
+        XCTAssertTrue(cameraUsage.contains("กล้อง"), "th camera usage should contain Thai keyword")
+        XCTAssertFalse(cameraUsage.contains("相机"), "th should not contain Simplified Chinese")
+
+        let microphoneUsage = thBundle.localizedString(
+            forKey: "NSMicrophoneUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(microphoneUsage.isEmpty)
+        XCTAssertTrue(microphoneUsage.contains("ไมโครโฟน") || microphoneUsage.contains("เสียง"))
+
+        let photoUsage = thBundle.localizedString(
+            forKey: "NSPhotoLibraryAddUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(photoUsage.isEmpty)
+        XCTAssertTrue(photoUsage.contains("รูปภาพ"))
+
+        let speechUsage = thBundle.localizedString(
+            forKey: "NSSpeechRecognitionUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(speechUsage.isEmpty)
+        XCTAssertFalse(speechUsage.contains("离线"), "th should not contain Simplified Chinese")
     }
 
     func testTraditionalChineseDisplayNameAndUsageStrings() throws {
@@ -150,5 +189,71 @@ final class LocalizationTests: XCTestCase {
             forKey: "CFBundleDisplayName", value: nil, table: "InfoPlist"
         )
         XCTAssertEqual(displayName, "双视相机")
+    }
+
+    // MARK: - Splash
+
+    func testSplashStringsAreNonEmpty() {
+        let keys: [(String, String)] = [
+            ("splashEyebrow", L10n.splashEyebrow),
+            ("splashWordmark", L10n.splashWordmark),
+            ("splashTagline", L10n.splashTagline)
+        ]
+        for (name, value) in keys {
+            XCTAssertFalse(
+                value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "\(name) should not be empty"
+            )
+            XCTAssertFalse(value.contains("Optional("), "\(name) looks like a raw debug dump")
+        }
+    }
+
+    func testLaunchScreenStoryboardIsConfigured() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        XCTAssertEqual(info["UILaunchStoryboardName"] as? String, "LaunchScreen")
+        XCTAssertNil(info["UILaunchScreen"], "should use LaunchScreen.storyboard, not UILaunchScreen plist keys")
+        XCTAssertNotNil(
+            Bundle.main.url(forResource: "LaunchScreen", withExtension: "storyboardc"),
+            "compiled LaunchScreen.storyboardc should be bundled with the app"
+        )
+    }
+
+    func testLaunchArtworkAssetExists() {
+        let image = UIImage(named: "LaunchArtwork")
+        XCTAssertNotNil(image, "LaunchArtwork imageset should be present in Assets.xcassets")
+        XCTAssertGreaterThan(image?.size.width ?? 0, 0)
+        XCTAssertGreaterThan(image?.size.height ?? 0, 0)
+    }
+
+    // MARK: - Onboarding
+
+    func testOnboardingStringsAreNonEmpty() {
+        let keys: [(String, String)] = [
+            ("onboardingSkip", L10n.onboardingSkip),
+            ("onboardingNext", L10n.onboardingNext),
+            ("onboardingStart", L10n.onboardingStart),
+            ("onboardingPage1Title", L10n.onboardingPage1Title),
+            ("onboardingPage1Body", L10n.onboardingPage1Body),
+            ("onboardingPage2Title", L10n.onboardingPage2Title),
+            ("onboardingPage2Body", L10n.onboardingPage2Body),
+            ("onboardingPage3Title", L10n.onboardingPage3Title),
+            ("onboardingPage3Body", L10n.onboardingPage3Body)
+        ]
+        for (name, value) in keys {
+            XCTAssertFalse(
+                value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                "\(name) should not be empty"
+            )
+            XCTAssertFalse(value.contains("Optional("), "\(name) looks like a raw debug dump")
+        }
+    }
+
+    /// 引导页三张卡片的标题与三枚操作文案在任一语言下都不应重复，
+    /// 避免占位文案或复制粘贴错位。
+    func testOnboardingCopyIsDistinct() {
+        let titles = [L10n.onboardingPage1Title, L10n.onboardingPage2Title, L10n.onboardingPage3Title]
+        XCTAssertEqual(Set(titles).count, titles.count, "three guide page titles should be distinct")
+        let actions = [L10n.onboardingSkip, L10n.onboardingNext, L10n.onboardingStart]
+        XCTAssertEqual(Set(actions).count, actions.count, "skip / next / start labels should be distinct")
     }
 }

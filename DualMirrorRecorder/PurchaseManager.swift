@@ -9,6 +9,43 @@ class PurchaseManager: ObservableObject {
 
     nonisolated static let productID = "com.miduo.DualMirrorRecorder.pro.lifetime"
 
+    // MARK: - Test-build direct unlock
+
+    /// 测试版本点击「购买」即直接解锁 Pro，便于在测试包里验收全部 Pro 功能：
+    /// - DEBUG 构建（Xcode 运行 / 模拟器）：恒为 true；
+    /// - TestFlight 构建：通过内嵌 provisioning profile 里的 `beta-reports-active` 权限识别；
+    /// - 开发签名包（Xcode / devicectl 直接装到真机）：内嵌描述文件带 `get-task-allow = true`；
+    /// - App Store 正式版：无内嵌描述文件或两项权限均不具备，仍走真实 StoreKit 内购。
+    nonisolated static let allowsTestUnlock: Bool = {
+#if DEBUG
+        return true
+#else
+        return isTestFlightBuild || isDevelopmentSignedBuild
+#endif
+    }()
+
+    /// 内嵌 provisioning profile 的原文（CMS 内的 XML 明文可直接按 ISO Latin-1 读取）。
+    /// App Store 分发的正式包不带 embedded.mobileprovision，返回 nil。
+    private nonisolated static let embeddedProvisioningProfileText: String? = {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data, encoding: .isoLatin1)
+    }()
+
+    /// 是否为 TestFlight 分发包：App Store 分发的正式包不携带 embedded.mobileprovision，
+    /// 只有 TestFlight 重签名包内嵌含 `beta-reports-active` 的 profile。
+    nonisolated static let isTestFlightBuild: Bool = {
+        embeddedProvisioningProfileText?.contains("beta-reports-active") ?? false
+    }()
+
+    /// 是否为开发签名包（Xcode / devicectl 直接装到真机）：development 描述文件带
+    /// `get-task-allow = true`；App Store / Ad Hoc 分发描述文件中该项为 false。
+    nonisolated static let isDevelopmentSignedBuild: Bool = {
+        guard let text = embeddedProvisioningProfileText,
+              let keyRange = text.range(of: "<key>get-task-allow</key>") else { return false }
+        return text[keyRange.upperBound...].prefix(64).contains("<true/>")
+    }()
+
     @Published var isPro: Bool = false
     @Published var product: Product?
     @Published var purchaseError: String?
@@ -23,6 +60,12 @@ class PurchaseManager: ObservableObject {
     private var didSetup = false
 
     private init() {
+#if DEBUG
+        // 测试便利：启动参数 -resetPro 可把付费态清回免费态，便于反复验收付费墙。
+        if ProcessInfo.processInfo.arguments.contains("-resetPro") {
+            UserDefaults.standard.removeObject(forKey: "isPro")
+        }
+#endif
         // Check cached state immediately for fast UI
         isPro = UserDefaults.standard.bool(forKey: "isPro")
         setup()
@@ -89,9 +132,29 @@ class PurchaseManager: ObservableObject {
         UserDefaults.standard.set(false, forKey: "isPro")
     }
 
+    /// 测试版快捷解锁（仅 DEBUG / TestFlight 构建会进入）：不弹系统购买确认，
+    /// 直接走与真实购买成功相同的 Pro 状态路径（isPro + 持久化缓存）。
+    private func grantProForTestUnlock() {
+        isPro = true
+        paidPrice = nil
+        paidCurrency = nil
+        UserDefaults.standard.set(true, forKey: "isPro")
+    }
+
     /// Initiate purchase
     func purchase() async {
         guard !isLoading else { return }
+
+        // 测试版本（DEBUG / TestFlight）：点击「购买」直接解锁 Pro。
+        // App Store 正式版 allowsTestUnlock 为 false，仍走下面的真实 StoreKit 内购。
+        if Self.allowsTestUnlock {
+            isLoading = true
+            purchaseError = nil
+            grantProForTestUnlock()
+            isLoading = false
+            return
+        }
+
         guard let product = product else {
             purchaseError = L10n.productNotAvailable
             return

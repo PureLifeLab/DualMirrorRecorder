@@ -11,8 +11,8 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.3.0"
-    CURRENT_PROJECT_VERSION: "26"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "27"
     ENABLE_BITCODE: NO
     CODE_SIGN_STYLE: Automatic
 
@@ -28,6 +28,8 @@ targets:
           - "Products.storekit"
       - path: DualMirrorRecorder/PrivacyInfo.xcprivacy
         buildPhase: resources
+      - path: DualMirrorRecorder/LaunchScreen.storyboard
+        buildPhase: resources
       - path: DualMirrorRecorder/Assets.xcassets
       - path: DualMirrorRecorder/en.lproj
       - path: DualMirrorRecorder/zh-Hans.lproj
@@ -39,6 +41,7 @@ targets:
       - path: DualMirrorRecorder/ar.lproj
       - path: DualMirrorRecorder/es.lproj
       - path: DualMirrorRecorder/pt.lproj
+      - path: DualMirrorRecorder/th.lproj
     info:
       path: DualMirrorRecorder/Info.plist
       properties:
@@ -54,7 +57,7 @@ targets:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default Configuration
         UIApplicationSupportsIndirectInputEvents: true
-        UILaunchScreen: {}
+        UILaunchStoryboardName: LaunchScreen
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         CFBundleLocalizations:
@@ -68,6 +71,7 @@ targets:
           - ar
           - es
           - pt
+          - th
         NSCameraUsageDescription: "Used to record with both cameras simultaneously and take dual-camera photos with real-time beauty effects. Footage is processed on-device and never uploaded."
         NSMicrophoneUsageDescription: "Used to capture ambient audio while recording video; accessed only when needed."
         NSPhotoLibraryAddUsageDescription: "Used to save finished recordings and photos to your photo library."
@@ -78,7 +82,7 @@ targets:
         INFOPLIST_FILE: DualMirrorRecorder/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        CURRENT_PROJECT_VERSION: "26"
+        CURRENT_PROJECT_VERSION: "27"
         DEVELOPMENT_TEAM: ""
     entitlements:
       path: DualMirrorRecorder/DualMirrorRecorder.entitlements

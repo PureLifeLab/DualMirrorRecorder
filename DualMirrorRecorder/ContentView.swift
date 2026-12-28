@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var showGallery = false
     @State private var showPaywall = false
     @State private var mainCameraPosition: CameraPosition = .back
+    @Environment(\.splashActive) private var splashActive
+    @State private var pendingPermissionRequest = false
 
     private let cvInitTime = Date()
 
@@ -43,6 +45,17 @@ struct ContentView: View {
                 cameraManager.isCameraConfigured = true
                 if args.contains("-uiPreviewGallery") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showGallery = true }
+                }
+                if args.contains("-uiPreviewSettings") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showSettings = true }
+                }
+                if args.contains("-uiPreviewPaywall") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showPaywall = true }
+                    if args.contains("-uiPreviewAutoBuy") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            Task { await PurchaseManager.shared.purchase() }
+                        }
+                    }
                 }
                 return
             }
@@ -89,7 +102,15 @@ struct ContentView: View {
                 cameraManager.freeLimitReached = false
             }
         }
-        .preferredColorScheme(.dark)
+        .onChange(of: splashActive) { active in
+            // The splash has fully faded out: run the first-launch permission
+            // request that was held back in `requestPermissions()`.
+            // The environment value read inside this view can still be stale
+            // during the change callback, so bypass the splash gate explicitly.
+            guard !active, pendingPermissionRequest else { return }
+            pendingPermissionRequest = false
+            requestPermissions(bypassSplashHold: true)
+        }
     }
 
     // MARK: - Loading View
@@ -472,7 +493,17 @@ struct ContentView: View {
 
     // MARK: - Actions
 
-    private func requestPermissions() {
+    private func requestPermissions(bypassSplashHold: Bool = false) {
+        // Hold the first-launch system prompt until the splash (and the queued
+        // first-launch guide, if any) has fully faded out. Do not touch any TCC
+        // API here: on a clean install, even authorizationStatus queries during
+        // the splash can surface the system microphone prompt on top of the
+        // splash/guide artwork. The pending request is resumed from
+        // `onChange(of: splashActive)` once the stage clears.
+        if splashActive && !bypassSplashHold {
+            pendingPermissionRequest = true
+            return
+        }
         cameraManager.requestPermissions {
             DispatchQueue.main.async {
                 let videoStatus = AVCaptureDevice.authorizationStatus(for: .video)

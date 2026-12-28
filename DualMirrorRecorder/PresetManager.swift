@@ -43,7 +43,8 @@ struct RecordingPreset: Codable, Identifiable {
         if stabilizeVideo || lockExposure || lockFocus || lockWhiteBalance { return true }
         if enableDualAspectRatio { return true }
         if showWatermark || !watermarkText.isEmpty { return true }
-        if beautyEnabled || naturalFilterEnabled { return true }
+        // 基础人像美颜（beautyEnabled/beautyIntensity）对全部用户开放，不计入 Pro 依赖。
+        if naturalFilterEnabled { return true }
         if (filterStyleID ?? "original") != "original" { return true }
         if (eyeBrightenEnabled ?? false) || (lipTintEnabled ?? false) || (teethWhitenEnabled ?? false) { return true }
         if (backgroundModeRaw ?? "off") != "off" { return true }
@@ -81,8 +82,8 @@ struct RecordingPreset: Codable, Identifiable {
         enableMicrophone: Bool = true,
         enableDualAspectRatio: Bool = false,
         aspectRatio: AspectRatioTemplate = .original,
-        beautyEnabled: Bool = false,
-        beautyIntensity: Float = 0.5,
+        beautyEnabled: Bool = BeautyFilterManager.defaultBeautyEnabled,
+        beautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity,
         naturalFilterEnabled: Bool = false,
         filterStyleID: String? = nil,
         eyeBrightenEnabled: Bool? = nil,
@@ -244,6 +245,16 @@ class PresetManager: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return }
         do {
             presets = try JSONDecoder().decode([RecordingPreset].self, from: data)
+            // 迁移：旧版本创建的三个内置预设带着旧默认 beautyEnabled=false。
+            // 内置预设不可被用户编辑，统一升级到「基础美颜默认开启」的新默认值；
+            // 用户自建预设保留保存时自己的美颜设置。幂等：已是新默认则不改写。
+            var migrated = false
+            for i in presets.indices where presets[i].isBuiltIn && !presets[i].beautyEnabled {
+                presets[i].beautyEnabled = BeautyFilterManager.defaultBeautyEnabled
+                presets[i].beautyIntensity = BeautyFilterManager.defaultBeautyIntensity
+                migrated = true
+            }
+            if migrated { persist() }
         } catch {
             print("Failed to load presets: \(error)")
         }
