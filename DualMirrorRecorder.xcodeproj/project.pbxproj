@@ -95,6 +95,10 @@
 		DB859AB1BD11A3B5F7F0F4F2 /* en.lproj */ = {isa = PBXFileReference; path = en.lproj; sourceTree = "<group>"; };
 		ECEA214187563DEFC2E9CDF1 /* pt */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pt; path = pt.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		7A3C9F1E2B4D6A8C0E1F2B3D /* th */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = th; path = th.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		A1C7E5B39F2D4680AE13B7C5 /* vi.lproj */ = {isa = PBXFileReference; path = vi.lproj; sourceTree = "<group>"; };
+		C3E9A5B71D2F4803CA35D9E7 /* ms.lproj */ = {isa = PBXFileReference; path = ms.lproj; sourceTree = "<group>"; };
+		B2D8F4A60C1E3792BF24C8D6 /* vi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = vi; path = vi.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		D4F0B6C82E3A5914DB46EAF8 /* ms */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ms; path = ms.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		F108B2CA2A7B3849B857FA24 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		F20A4D7B6A1176A0FB4186EE /* VideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerView.swift; sourceTree = "<group>"; };
 		F863FD29AC21C27AAF0FDF67 /* PaywallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaywallView.swift; sourceTree = "<group>"; };
@@ -145,6 +149,8 @@
 				353A5F8DF5CBA0F256790448 /* VideoStorageManager.swift */,
 				B4E175919FF46668255386B3 /* WatermarkRenderer.swift */,
 				9B4E2C7A1D3F5B6E8A0C2D4F /* th.lproj */,
+				A1C7E5B39F2D4680AE13B7C5 /* vi.lproj */,
+				C3E9A5B71D2F4803CA35D9E7 /* ms.lproj */,
 				2911735852BFAD1E59466980 /* zh-Hans.lproj */,
 				DA763D0CC61ECF33219C8A4E /* zh-Hant.lproj */,
 				C41D7E2A9B0F4D63A8E5F1C2079B3D64 /* LaunchScreen.storyboard */,
@@ -252,6 +258,8 @@
 				ko,
 				pt,
 				th,
+				vi,
+				ms,
 				"zh-Hans",
 				"zh-Hant",
 			);
@@ -345,6 +353,8 @@
 				82182FBBB4CDECE2603C385B /* ko */,
 				ECEA214187563DEFC2E9CDF1 /* pt */,
 				7A3C9F1E2B4D6A8C0E1F2B3D /* th */,
+				B2D8F4A60C1E3792BF24C8D6 /* vi */,
+				D4F0B6C82E3A5914DB46EAF8 /* ms */,
 				52E1E7E62AD65FBDE8EB997B /* zh-Hans */,
 				003F6DF33B02F670EE03A5A5 /* zh-Hant */,
 			);
@@ -378,7 +388,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = DualMirrorRecorder/DualMirrorRecorder.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 33;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -397,7 +407,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = DualMirrorRecorder/DualMirrorRecorder.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 33;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = DualMirrorRecorder/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -463,7 +473,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 33;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_BITCODE = NO;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -524,7 +534,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 33;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

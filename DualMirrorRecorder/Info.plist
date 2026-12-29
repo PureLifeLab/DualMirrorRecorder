@@ -25,6 +25,8 @@
 		<string>es</string>
 		<string>pt</string>
 		<string>th</string>
+		<string>vi</string>
+		<string>ms</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>DualView Camera</string>

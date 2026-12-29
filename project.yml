@@ -12,7 +12,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     MARKETING_VERSION: "1.4.0"
-    CURRENT_PROJECT_VERSION: "27"
+    CURRENT_PROJECT_VERSION: "33"
     ENABLE_BITCODE: NO
     CODE_SIGN_STYLE: Automatic
 
@@ -42,6 +42,8 @@ targets:
       - path: DualMirrorRecorder/es.lproj
       - path: DualMirrorRecorder/pt.lproj
       - path: DualMirrorRecorder/th.lproj
+      - path: DualMirrorRecorder/vi.lproj
+      - path: DualMirrorRecorder/ms.lproj
     info:
       path: DualMirrorRecorder/Info.plist
       properties:
@@ -72,6 +74,8 @@ targets:
           - es
           - pt
           - th
+          - vi
+          - ms
         NSCameraUsageDescription: "Used to record with both cameras simultaneously and take dual-camera photos with real-time beauty effects. Footage is processed on-device and never uploaded."
         NSMicrophoneUsageDescription: "Used to capture ambient audio while recording video; accessed only when needed."
         NSPhotoLibraryAddUsageDescription: "Used to save finished recordings and photos to your photo library."
@@ -82,7 +86,7 @@ targets:
         INFOPLIST_FILE: DualMirrorRecorder/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        CURRENT_PROJECT_VERSION: "27"
+        CURRENT_PROJECT_VERSION: "33"
         DEVELOPMENT_TEAM: ""
     entitlements:
       path: DualMirrorRecorder/DualMirrorRecorder.entitlements

@@ -2,16 +2,16 @@ import XCTest
 import UIKit
 @testable import DualMirrorRecorder
 
-/// 本地化与 11 语种（含繁体中文、泰语）相关的回归测试。
+/// 本地化与 13 语种（含繁体中文、泰语、越南语、马来语）相关的回归测试。
 final class LocalizationTests: XCTestCase {
 
     // MARK: - AppLanguage
 
-    func testAllCasesCountIsEleven() {
-        XCTAssertEqual(AppLanguage.allCases.count, 11)
+    func testAllCasesCountIsThirteen() {
+        XCTAssertEqual(AppLanguage.allCases.count, 13)
         XCTAssertEqual(
             Set(AppLanguage.allCases),
-            Set([.en, .zhHans, .zhHant, .de, .fr, .ja, .ko, .ar, .es, .pt, .th])
+            Set([.en, .zhHans, .zhHant, .de, .fr, .ja, .ko, .ar, .es, .pt, .th, .vi, .ms])
         )
     }
 
@@ -32,11 +32,25 @@ final class LocalizationTests: XCTestCase {
         let cases: [(String, AppLanguage)] = [
             ("de-DE", .de), ("fr-FR", .fr), ("ja-JP", .ja), ("ko-KR", .ko),
             ("ar-SA", .ar), ("es-ES", .es), ("pt-BR", .pt), ("th-TH", .th),
-            ("th", .th), ("TH", .th), ("en-US", .en), ("EN", .en)
+            ("th", .th), ("TH", .th), ("en-US", .en), ("EN", .en),
+            ("vi", .vi), ("vi-VN", .vi), ("vi-US", .vi), ("VI", .vi),
+            ("ms", .ms), ("ms-MY", .ms), ("ms-BN", .ms), ("ms-SG", .ms), ("MS-MY", .ms),
+            // ISO 639-2 的 macrolanguage 写法（iOS 少见但要认）
+            ("may", .ms), ("may-MY", .ms), ("msa", .ms)
         ]
         for (id, expected) in cases {
             XCTAssertEqual(AppLanguage.resolve(id), expected, "unexpected mapping for \(id)")
         }
+    }
+
+    /// 印尼语与马来语互通度有限，且印尼用户看到「Bahasa Melayu」会反感：
+    /// `id*` 一律落英文兜底，**不能**因为省事先并进 .ms。反过来，写在印尼地区的
+    /// 马来语（ms-ID）仍然是马来语。
+    func testIndonesianIsNotFoldedIntoMalay() {
+        for id in ["id", "id-ID", "id-MY", "id-IN", "ID"] {
+            XCTAssertEqual(AppLanguage.resolve(id), .en, "\(id) must not map to Malay")
+        }
+        XCTAssertEqual(AppLanguage.resolve("ms-ID"), .ms)
     }
 
     func testResolveUnsupportedFallsBackToEnglish() {
@@ -53,7 +67,8 @@ final class LocalizationTests: XCTestCase {
                 language: lang,
                 zh: "简体", zhHant: "繁體", en: "English", de: "Deutsch",
                 fr: "Français", ja: "日本語", ko: "한국어", ar: "العربية",
-                es: "Español", pt: "Português", th: "ไทย"
+                es: "Español", pt: "Português", th: "ไทย",
+                vi: "Tiếng Việt", ms: "Bahasa Melayu"
             )
         }
         XCTAssertEqual(lookup(.zhHans), "简体")
@@ -67,6 +82,31 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(lookup(.es), "Español")
         XCTAssertEqual(lookup(.pt), "Português")
         XCTAssertEqual(lookup(.th), "ไทย")
+        XCTAssertEqual(lookup(.vi), "Tiếng Việt")
+        XCTAssertEqual(lookup(.ms), "Bahasa Melayu")
+    }
+
+    /// 结构性兜底：Localization.swift 里每个 `static let … = t(` 键都必须十三列齐全。
+    /// 批量补语种时最容易漏的就是「某个键少写一列」——Swift 编译器只在缺列时按
+    /// 默认值报错，这里用源码扫描把它变成明确的测试失败信息。
+    func testEveryTranslationKeyDeclaresAllThirteenLanguages() throws {
+        let source = try localizationSource()
+        let labels = ["zh", "zhHant", "en", "de", "fr", "ja", "ko", "ar", "es", "pt", "th", "vi", "ms"]
+        var checked = 0
+        for rawLine in source.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("static let"), line.contains("= t(") else { continue }
+            guard let arguments = Self.callArguments(in: String(rawLine), declaration: "= t(") else {
+                return XCTFail("无法解析该行实参：\(line.prefix(60))")
+            }
+            for label in labels {
+                let hits = Self.countLabel(arguments, label)
+                XCTAssertEqual(hits, 1, "\(line.prefix(40))… 的 \(label) 出现 \(hits) 次（应为 1 次）")
+            }
+            checked += 1
+        }
+        // build 32 删减随能力下架的 10 个翻译键后，全量键数为 195；下限留余量只做「解析跑飞」哨兵。
+        XCTAssertGreaterThanOrEqual(checked, 180, "源码扫描到的翻译键数量异常，检查解析逻辑：\(checked)")
     }
 
     func testNewlyAddedLocalizedKeysAreNonEmpty() {
@@ -144,8 +184,8 @@ final class LocalizationTests: XCTestCase {
         XCTAssertNotEqual(copyright, L10n.privacyPolicy, "copyright should not reuse the privacy label")
     }
 
-    /// 11 个语种必须全部填写版权行，漏任一语种都会在该语言下显示空白。
-    func testCopyrightCoversAllElevenLanguages() throws {
+    /// 13 个语种必须全部填写版权行，漏任一语种都会在该语言下显示空白。
+    func testCopyrightCoversAllThirteenLanguages() throws {
         let expected = #filePath.replacingOccurrences(
             of: "DualMirrorRecorderTests/LocalizationTests.swift",
             with: "DualMirrorRecorder/Localization.swift"
@@ -157,24 +197,28 @@ final class LocalizationTests: XCTestCase {
         guard let line = source.split(separator: "\n").first(where: { $0.contains("static let copyright = t(") }) else {
             return XCTFail("copyright key is missing from Localization.swift")
         }
-        for label in ["zh:", "zhHant:", "en:", "de:", "fr:", "ja:", "ko:", "ar:", "es:", "pt:", "th:"] {
+        for label in ["zh:", "zhHant:", "en:", "de:", "fr:", "ja:", "ko:", "ar:", "es:", "pt:", "th:", "vi:", "ms:"] {
             XCTAssertTrue(line.contains("\(label) \""), "copyright has no value for \(label)")
         }
     }
 
-    // MARK: - Bundle resources (11 languages)
+    // MARK: - Bundle resources (13 languages)
 
-    func testBundleContainsAllElevenLocalizations() {
-        let expected: Set<String> = ["en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt", "th"]
+    func testBundleContainsAllThirteenLocalizations() {
+        let expected: Set<String> = [
+            "en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt", "th", "vi", "ms"
+        ]
         let actual = Set(Bundle.main.localizations)
         for loc in expected {
             XCTAssertTrue(actual.contains(loc), "missing localization: \(loc)")
         }
     }
 
-    func testInfoPlistDeclaresAllElevenLocalizations() {
+    func testInfoPlistDeclaresAllThirteenLocalizations() {
         let declared = Set(Bundle.main.object(forInfoDictionaryKey: "CFBundleLocalizations") as? [String] ?? [])
-        let expected: Set<String> = ["en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt", "th"]
+        let expected: Set<String> = [
+            "en", "zh-Hans", "zh-Hant", "de", "fr", "ja", "ko", "ar", "es", "pt", "th", "vi", "ms"
+        ]
         XCTAssertEqual(declared, expected)
     }
 
@@ -211,6 +255,82 @@ final class LocalizationTests: XCTestCase {
         )
         XCTAssertFalse(speechUsage.isEmpty)
         XCTAssertFalse(speechUsage.contains("离线"), "th should not contain Simplified Chinese")
+    }
+
+    func testVietnameseDisplayNameAndUsageStrings() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "vi", ofType: "lproj"))
+        let viBundle = try XCTUnwrap(Bundle(path: path))
+
+        let displayName = viBundle.localizedString(
+            forKey: "CFBundleDisplayName", value: nil, table: "InfoPlist"
+        )
+        XCTAssertEqual(displayName, "DualView Camera")
+
+        let cameraUsage = viBundle.localizedString(
+            forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(cameraUsage.isEmpty)
+        XCTAssertTrue(cameraUsage.contains("camera"), "vi camera usage should keep the loanword 'camera': \(cameraUsage)")
+        XCTAssertTrue(cameraUsage.contains("làm đẹp"), "vi camera usage should mention beauty: \(cameraUsage)")
+
+        let microphoneUsage = viBundle.localizedString(
+            forKey: "NSMicrophoneUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(microphoneUsage.isEmpty)
+        XCTAssertTrue(microphoneUsage.contains("âm thanh"), "vi mic usage should mention audio: \(microphoneUsage)")
+
+        let photoUsage = viBundle.localizedString(
+            forKey: "NSPhotoLibraryAddUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(photoUsage.isEmpty)
+        XCTAssertTrue(photoUsage.contains("thư viện ảnh"), "vi photo usage should mention photo library: \(photoUsage)")
+
+        let speechUsage = viBundle.localizedString(
+            forKey: "NSSpeechRecognitionUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(speechUsage.isEmpty)
+        XCTAssertTrue(speechUsage.contains("phụ đề"), "vi speech usage should mention captions: \(speechUsage)")
+        XCTAssertTrue(speechUsage.contains("ngoại tuyến"), "vi speech usage should say offline: \(speechUsage)")
+        XCTAssertFalse(cameraUsage.containsCJK, "vi strings should not carry Chinese")
+        XCTAssertFalse(speechUsage.containsCJK, "vi strings should not carry Chinese")
+    }
+
+    func testMalayDisplayNameAndUsageStrings() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "ms", ofType: "lproj"))
+        let msBundle = try XCTUnwrap(Bundle(path: path))
+
+        let displayName = msBundle.localizedString(
+            forKey: "CFBundleDisplayName", value: nil, table: "InfoPlist"
+        )
+        XCTAssertEqual(displayName, "DualView Camera")
+
+        let cameraUsage = msBundle.localizedString(
+            forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(cameraUsage.isEmpty)
+        XCTAssertTrue(cameraUsage.contains("kamera"), "ms camera usage should mention kamera: \(cameraUsage)")
+        XCTAssertTrue(cameraUsage.contains("kecantikan"), "ms camera usage should mention beauty: \(cameraUsage)")
+
+        let microphoneUsage = msBundle.localizedString(
+            forKey: "NSMicrophoneUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(microphoneUsage.isEmpty)
+        XCTAssertTrue(microphoneUsage.contains("mikrofon"), "ms mic usage should mention mikrofon: \(microphoneUsage)")
+
+        let photoUsage = msBundle.localizedString(
+            forKey: "NSPhotoLibraryAddUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(photoUsage.isEmpty)
+        XCTAssertTrue(photoUsage.contains("pustaka"), "ms photo usage should mention pustaka: \(photoUsage)")
+
+        let speechUsage = msBundle.localizedString(
+            forKey: "NSSpeechRecognitionUsageDescription", value: nil, table: "InfoPlist"
+        )
+        XCTAssertFalse(speechUsage.isEmpty)
+        XCTAssertTrue(speechUsage.contains("kapsyen"), "ms speech usage should mention captions: \(speechUsage)")
+        XCTAssertTrue(speechUsage.contains("luar talian"), "ms speech usage should say offline: \(speechUsage)")
+        XCTAssertFalse(cameraUsage.containsCJK, "ms strings should not carry Chinese")
+        XCTAssertFalse(speechUsage.containsCJK, "ms strings should not carry Chinese")
     }
 
     func testTraditionalChineseDisplayNameAndUsageStrings() throws {
@@ -322,7 +442,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertFalse(url?.absoluteString.contains("purelifelab") ?? true, "legacy host must be gone")
     }
 
-    /// 十一种语言各自落到独立文件：英文无后缀，其余用 <doc>-<lang>.html。
+    /// 十三种语言各自落到独立文件：英文无后缀，其余用 <doc>-<lang>.html。
     func testLegalPageMapsEverySupportedLanguage() {
         var paths = Set<String>()
         for language in AppLanguage.allCases {
@@ -335,11 +455,20 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(paths.count, AppLanguage.allCases.count, "each language needs its own page")
     }
 
+    /// 文件名直接由 rawValue 拼出，所以新语种的语言码不能写错。
+    func testNewLanguageRawValuesMatchFileNameSuffix() {
+        XCTAssertEqual(AppLanguage.vi.rawValue, "vi")
+        XCTAssertEqual(AppLanguage.ms.rawValue, "ms")
+    }
+
     /// support / terms 与 privacy-policy 使用同一套命名规则。
     func testLegalPageDocumentsFollowNamingRule() {
         XCTAssertEqual(AppLanguage.th.legalPage("support")?.lastPathComponent, "support-th.html")
         XCTAssertEqual(AppLanguage.ar.legalPage("terms")?.lastPathComponent, "terms-ar.html")
         XCTAssertEqual(AppLanguage.en.legalPage("terms")?.lastPathComponent, "terms.html")
+        XCTAssertEqual(AppLanguage.vi.legalPage("privacy-policy")?.lastPathComponent, "privacy-policy-vi.html")
+        XCTAssertEqual(AppLanguage.ms.legalPage("support")?.lastPathComponent, "support-ms.html")
+        XCTAssertEqual(AppLanguage.ms.legalPage("terms")?.lastPathComponent, "terms-ms.html")
     }
 
     // MARK: - What's New card
@@ -400,8 +529,8 @@ final class LocalizationTests: XCTestCase {
         XCTAssertTrue(body.contains(L10n.beauty), "入口应写到「\(L10n.beauty)」：\(body)")
     }
 
-    /// 八条文案在源文件里必须 11 个语种全填，且非英语语种不能照抄英文占位。
-    func testWhatsNewCopyCoversAllElevenLanguages() throws {
+    /// 八条文案在源文件里必须 13 个语种全填，且非英语语种不能照抄英文占位。
+    func testWhatsNewCopyCoversAllThirteenLanguages() throws {
         let source = try localizationSource()
         let scripts: [(label: String, ranges: [ClosedRange<UInt32>])] = [
             ("zh", [0x4E00...0x9FFF]),
@@ -414,7 +543,10 @@ final class LocalizationTests: XCTestCase {
             ("ja", [0x3040...0x30FF, 0x4E00...0x9FFF]),
             ("ko", [0xAC00...0xD7AF]),
             ("ar", [0x0600...0x06FF]),
-            ("th", [0x0E00...0x0E7F])
+            ("th", [0x0E00...0x0E7F]),
+            // 越南语用国语音（字声符号集中在 Latin Extended Additional）
+            ("vi", [0x00C0...0x024F, 0x1E00...0x1EFF]),
+            ("ms", [0x0041...0x005A, 0x0061...0x007A])
         ]
         for key in Self.whatsNewKeys {
             guard let arguments = Self.callArguments(in: source, declaration: "static let \(key) = t(") else {
@@ -486,13 +618,35 @@ final class LocalizationTests: XCTestCase {
         return String(characters[0..<index])
     }
 
+    /// 定位 `label: "` 的起点并返回引号之后的位置（文案开头）。要求标签前面是
+    /// `(`、`,` 或位于实参开头，否则正文里出现 `items: "` 这类子串时会误命中。
+    private static func labelValueStart(_ arguments: String, _ label: String) -> String.Index? {
+        guard let regex = try? NSRegularExpression(pattern: "(?:^|[(,])\\s*\(label):\\s*\"") else {
+            return nil
+        }
+        let bounds = NSRange(arguments.startIndex..., in: arguments)
+        guard let match = regex.firstMatch(in: arguments, options: [], range: bounds),
+              let swiftRange = Range(match.range, in: arguments) else {
+            return nil
+        }
+        return swiftRange.upperBound
+    }
+
+    /// 统计某个语种标签在实参里出现的次数（齐全性检查用，期望值为 1）。
+    private static func countLabel(_ arguments: String, _ label: String) -> Int {
+        guard let regex = try? NSRegularExpression(pattern: "(?:^|[(,])\\s*\(label):\\s*\"") else {
+            return -1
+        }
+        let bounds = NSRange(arguments.startIndex..., in: arguments)
+        return regex.matches(in: arguments, options: [], range: bounds).count
+    }
+
     /// 把 `zh: "…", zhHant: "…"` 形式的实参解析成「语种标签 -> 文案」字典。
     private static func parseLabeledStrings(_ arguments: String) -> [String: String] {
-        let labels = ["zh", "zhHant", "en", "de", "fr", "ja", "ko", "ar", "es", "pt", "th"]
+        let labels = ["zh", "zhHant", "en", "de", "fr", "ja", "ko", "ar", "es", "pt", "th", "vi", "ms"]
         var result: [String: String] = [:]
         for label in labels {
-            guard let head = arguments.range(of: "\(label): \"") else { continue }
-            var index = head.upperBound
+            guard var index = labelValueStart(arguments, label) else { continue }
             var value = ""
             var escaped = false
             while index < arguments.endIndex {
@@ -628,5 +782,16 @@ final class LocalizationTests: XCTestCase {
             "沙盒里应该能读到 Documents 的创建时间"
         )
         XCTAssertLessThanOrEqual(date.timeIntervalSinceNow, 120, "装机时间不应该落在未来")
+    }
+}
+
+/// 是否混进了汉字或假名（抓「新语种误抄中文/日文」的复制粘贴错位）。
+private extension String {
+    var containsCJK: Bool {
+        unicodeScalars.contains {
+            (0x3400...0x4DBF).contains($0.value)
+                || (0x4E00...0x9FFF).contains($0.value)
+                || (0x3040...0x30FF).contains($0.value)
+        }
     }
 }
