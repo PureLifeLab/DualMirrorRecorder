@@ -17,12 +17,9 @@ struct RecordingPreset: Codable, Identifiable {
     var aspectRatio: AspectRatioTemplate
     var beautyEnabled: Bool
     var beautyIntensity: Float
-    var naturalFilterEnabled: Bool
     // 新增美颜能力（可选，兼容旧预设 JSON）
     var filterStyleID: String?
-    var eyeBrightenEnabled: Bool?
     var lipTintEnabled: Bool?
-    var teethWhitenEnabled: Bool?
     var retouchIntensity: Float?
     // 虚拟背景 / 实时字幕（可选，兼容旧预设 JSON）
     var backgroundModeRaw: String?
@@ -33,6 +30,20 @@ struct RecordingPreset: Codable, Identifiable {
     var showTimeWatermark: Bool
     var watermarkPosition: WatermarkPosition
     var isBuiltIn: Bool
+    // MARK: 已废弃字段（build 32 删减）
+    /// 旧「自然滤镜」布尔开关。能力已被 `filterStyleID` 完全覆盖，新预设不再写入
+    /// （可选字段为 nil 时 JSONEncoder 会跳过该键）；保留声明只为能读懂老用户已存的预设，
+    /// 读取口径见 `effectiveStyleID`。
+    var naturalFilterEnabled: Bool?
+    /// 亮眼 / 美牙已随能力下架，字段不再声明：JSONDecoder 会忽略旧 JSON 里的多余键。
+
+    /// 预设真正生效的滤镜风格 ID：优先 `filterStyleID`，其次把旧布尔开关归一成 `natural`，
+    /// 非法或已删除的档位（如 coolWhite）一律回退 `original`。
+    var effectiveStyleID: String {
+        if let raw = filterStyleID, FilterStyle(rawValue: raw) != nil { return raw }
+        if naturalFilterEnabled == true { return FilterStyle.natural.rawValue }
+        return FilterStyle.original.rawValue
+    }
     
     /// Whether applying this preset would activate any Pro-only capability.
     /// Used to gate preset application behind the paywall.
@@ -44,10 +55,10 @@ struct RecordingPreset: Codable, Identifiable {
         if enableDualAspectRatio { return true }
         if showWatermark || !watermarkText.isEmpty { return true }
         // 基础人像美颜（beautyEnabled/beautyIntensity）对全部用户开放，不计入 Pro 依赖。
-        if naturalFilterEnabled { return true }
-        if (filterStyleID ?? "original") != "original" { return true }
-        if (eyeBrightenEnabled ?? false) || (lipTintEnabled ?? false) || (teethWhitenEnabled ?? false) { return true }
-        if (backgroundModeRaw ?? "off") != "off" { return true }
+        if effectiveStyleID != FilterStyle.original.rawValue { return true }
+        if lipTintEnabled ?? false { return true }
+        // 已下架的背景档（绿幕/摄影棚灰/夜空蓝）在 apply 时回退为 off，不该据此要 Pro。
+        if (BeautyFilterManager.BackgroundMode(rawValue: backgroundModeRaw ?? "off") ?? .off) != .off { return true }
         if captionsEnabled ?? false { return true }
         return false
     }
@@ -84,11 +95,9 @@ struct RecordingPreset: Codable, Identifiable {
         aspectRatio: AspectRatioTemplate = .original,
         beautyEnabled: Bool = BeautyFilterManager.defaultBeautyEnabled,
         beautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity,
-        naturalFilterEnabled: Bool = false,
+        naturalFilterEnabled: Bool? = nil,
         filterStyleID: String? = nil,
-        eyeBrightenEnabled: Bool? = nil,
         lipTintEnabled: Bool? = nil,
-        teethWhitenEnabled: Bool? = nil,
         retouchIntensity: Float? = nil,
         backgroundModeRaw: String? = nil,
         captionsEnabled: Bool? = nil,
@@ -116,9 +125,7 @@ struct RecordingPreset: Codable, Identifiable {
         self.beautyIntensity = beautyIntensity
         self.naturalFilterEnabled = naturalFilterEnabled
         self.filterStyleID = filterStyleID
-        self.eyeBrightenEnabled = eyeBrightenEnabled
         self.lipTintEnabled = lipTintEnabled
-        self.teethWhitenEnabled = teethWhitenEnabled
         self.retouchIntensity = retouchIntensity
         self.backgroundModeRaw = backgroundModeRaw
         self.captionsEnabled = captionsEnabled
@@ -187,11 +194,8 @@ class PresetManager: ObservableObject {
         cameraManager.currentAspectRatio = preset.aspectRatio
         cameraManager.beautyEnabled = preset.beautyEnabled
         cameraManager.beautyIntensity = preset.beautyIntensity
-        cameraManager.naturalFilterEnabled = preset.naturalFilterEnabled
-        cameraManager.filterStyleID = preset.filterStyleID ?? FilterStyle.original.rawValue
-        cameraManager.eyeBrightenEnabled = preset.eyeBrightenEnabled ?? false
+        cameraManager.filterStyleID = preset.effectiveStyleID
         cameraManager.lipTintEnabled = preset.lipTintEnabled ?? false
-        cameraManager.teethWhitenEnabled = preset.teethWhitenEnabled ?? false
         cameraManager.retouchIntensity = preset.retouchIntensity ?? 0.5
         cameraManager.backgroundMode = BeautyFilterManager.BackgroundMode(rawValue: preset.backgroundModeRaw ?? "off") ?? .off
         cameraManager.captionsEnabled = preset.captionsEnabled ?? false
@@ -221,11 +225,8 @@ class PresetManager: ObservableObject {
             aspectRatio: cameraManager.currentAspectRatio,
             beautyEnabled: cameraManager.beautyEnabled,
             beautyIntensity: cameraManager.beautyIntensity,
-            naturalFilterEnabled: cameraManager.naturalFilterEnabled,
             filterStyleID: cameraManager.filterStyleID,
-            eyeBrightenEnabled: cameraManager.eyeBrightenEnabled,
             lipTintEnabled: cameraManager.lipTintEnabled,
-            teethWhitenEnabled: cameraManager.teethWhitenEnabled,
             retouchIntensity: cameraManager.retouchIntensity,
             backgroundModeRaw: cameraManager.backgroundMode.rawValue,
             captionsEnabled: cameraManager.captionsEnabled,
@@ -245,14 +246,18 @@ class PresetManager: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return }
         do {
             presets = try JSONDecoder().decode([RecordingPreset].self, from: data)
-            // 迁移：旧版本创建的三个内置预设带着旧默认 beautyEnabled=false。
-            // 内置预设不可被用户编辑，统一升级到「基础美颜默认开启」的新默认值；
-            // 用户自建预设保留保存时自己的美颜设置。幂等：已是新默认则不改写。
+            // 内置预设不可被用户编辑，统一对齐当前默认（美颜开/关与强度随 defaultBeauty* 走）。
+            // 默认值换方向（1.4.0 起美颜默认关闭）时也由这里把内置预设带回来；
+            // 用户自建预设保留保存时自己的美颜设置。幂等：与当前默认一致则不改写。
             var migrated = false
-            for i in presets.indices where presets[i].isBuiltIn && !presets[i].beautyEnabled {
-                presets[i].beautyEnabled = BeautyFilterManager.defaultBeautyEnabled
-                presets[i].beautyIntensity = BeautyFilterManager.defaultBeautyIntensity
-                migrated = true
+            for i in presets.indices where presets[i].isBuiltIn {
+                let intensityMatches = abs(presets[i].beautyIntensity
+                                           - BeautyFilterManager.defaultBeautyIntensity) < 0.0001
+                if presets[i].beautyEnabled != BeautyFilterManager.defaultBeautyEnabled || !intensityMatches {
+                    presets[i].beautyEnabled = BeautyFilterManager.defaultBeautyEnabled
+                    presets[i].beautyIntensity = BeautyFilterManager.defaultBeautyIntensity
+                    migrated = true
+                }
             }
             if migrated { persist() }
         } catch {

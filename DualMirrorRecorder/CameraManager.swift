@@ -108,6 +108,62 @@ final class LatestFrameStore: @unchecked Sendable {
     }
 }
 
+/// 单路照片回调适配器：把照片 ISP 的处理结果交给主线程配对。
+/// AVCapturePhotoOutput 不持有 delegate，拍照期间必须由调用方强引用本对象。
+private final class PhotoCaptureAdapter: NSObject, AVCapturePhotoCaptureDelegate {
+    private let onPhoto: (CVPixelBuffer?) -> Void
+
+    init(onPhoto: @escaping (CVPixelBuffer?) -> Void) {
+        self.onPhoto = onPhoto
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        onPhoto(error == nil ? Self.processedBuffer(from: photo) : nil)
+    }
+
+    /// 取照片 ISP 处理后的像素。统一走 fileDataRepresentation 并应用 EXIF 方向变换：
+    /// photo.pixelBuffer 的方向/镜像语义随系统版本漂移（部分版本不带连接的
+    /// videoOrientation / isVideoMirrored），直接透传会与预览不一致——用户报的
+    /// 「自拍成片方向不匹配」。编码文件的 EXIF 语义与相册显示一致，
+    /// kCGImageSourceCreateThumbnailWithTransform 把旋转+镜像一次性应用到位，
+    /// 输出恒为「竖直向上 + 与预览同镜像」，前后置/美颜开关共用同一条确定路径。
+    private static func processedBuffer(from photo: AVCapturePhoto) -> CVPixelBuffer? {
+        guard let data = photo.fileDataRepresentation(),
+              let source = CGImageSourceCreateWithData(data as CFData, nil)
+        else { return nil }
+        // maxPixelSize = 原图最长边 → 不缩放，只借用带 EXIF 变换的解码
+        let dims = photo.resolvedSettings.photoDimensions
+        let maxSide = CGFloat(max(dims.width, dims.height))
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide
+        ] as CFDictionary) else { return nil }
+
+        var buffer: CVPixelBuffer?
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true
+        ]
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, image.width, image.height,
+                                         kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
+        guard status == kCVReturnSuccess, let pixelBuffer = buffer else { return nil }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer),
+              let context = CGContext(data: base,
+                                      width: image.width,
+                                      height: image.height,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return pixelBuffer
+    }
+}
+
 @MainActor
 class CameraManager: NSObject, ObservableObject {
     private let cmInitTime = Date()
@@ -152,12 +208,10 @@ class CameraManager: NSObject, ObservableObject {
     @Published var currentAspectRatio: AspectRatioTemplate = .original
     @Published var beautyEnabled = BeautyFilterManager.defaultBeautyEnabled
     @Published var beautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity
-    @Published var naturalFilterEnabled = false
     /// Filter style key (FilterStyle.rawValue). Defaults to "original".
     @Published var filterStyleID: String = FilterStyle.original.rawValue
-    @Published var eyeBrightenEnabled = false
+    /// 局部精修：build 32 起只剩唇色（亮眼/美牙实测无收益，见 BeautyFilterManager.Settings 删减记录）
     @Published var lipTintEnabled = false
-    @Published var teethWhitenEnabled = false
     @Published var retouchIntensity: Float = 0.5
     /// 虚拟背景模式（人像抠像，Pro）
     @Published var backgroundMode: BeautyFilterManager.BackgroundMode = .off
@@ -169,9 +223,8 @@ class CameraManager: NSObject, ObservableObject {
     /// Whether any beauty/filter/retouch/background capability is active (drives overlay visibility).
     var isBeautyActive: Bool {
         let style = FilterStyle(rawValue: filterStyleID) ?? .original
-        return beautyEnabled || naturalFilterEnabled || style != .original
-            || eyeBrightenEnabled || lipTintEnabled || teethWhitenEnabled
-            || backgroundMode != .off
+        return beautyEnabled || style != .original
+            || lipTintEnabled || backgroundMode != .off
     }
 
     @Published var settings: RecordingSettings = RecordingSettings()
@@ -246,6 +299,19 @@ class CameraManager: NSObject, ObservableObject {
     private var rearVideoDataOutput: AVCaptureVideoDataOutput?
     /// 两路摄像头最近一帧缓存（拍照用）
     nonisolated let photoFrameStore = LatestFrameStore()
+    /// 照片 ISP 双路输出：拍照走 AVCapturePhotoOutput（Smart HDR / 多帧降噪 / Deep Fusion），
+    /// 与系统相机同一套成像处理；视频流抓帧是视频 ISP 单帧，色调与曝光天然不同，
+    /// 这是「美颜关成片与系统相机不一致」的根源（2026-12 复盘）。
+    /// MultiCamSession 支持多个 PhotoOutput（WWDC19 session 249）。
+    private var rearPhotoOutput: AVCapturePhotoOutput?
+    private var selfiePhotoOutput: AVCapturePhotoOutput?
+    /// 双路 PhotoOutput 都接入会话后才走照片 ISP，否则回退视频帧抓帧
+    private var photoOutputsConfigured = false
+    /// 拍照期间强引用的回调适配器（AVCapturePhotoOutput 不持有 delegate）
+    private var photoCaptureAdapters: [PhotoCaptureAdapter] = []
+    /// 拍照配对投递标记与代数：恰好投递一次，防迟到回调/旧超时重复触发
+    private var photoPairDelivered = false
+    private var photoCaptureGeneration = 0
     private var photoToastWorkItem: DispatchWorkItem?
     private var beautyOverlayLayer: CALayer?
     private var physicalFrontPreviewLayer: AVCaptureVideoPreviewLayer? // Always tracks physical front camera's layer
@@ -275,7 +341,7 @@ class CameraManager: NSObject, ObservableObject {
         restoreBeautySettings()
         // 把恢复出来的（或首启默认的）美颜设置写入 beautyFilterManager。
         // 之前只在设置页点 Done / 应用预设时才同步，启动后 manager 一直停在默认全关，
-        // 默认开启美颜以及重启后恢复美颜都会失效。此时预览层尚未创建，async 中的可选链为空操作。
+        // 恢复出来的美颜状态（含默认值）都会失效。此时预览层尚未创建，async 中的可选链为空操作。
         syncBeautySettings()
         let elapsed = Date().timeIntervalSince(cmInitTime)
         os_log("[Startup] CameraManager.init done after %{public}.3fs", log: startupLog, type: .info, elapsed)
@@ -285,18 +351,34 @@ class CameraManager: NSObject, ObservableObject {
 
     private func restoreBeautySettings() {
         let d = UserDefaults.standard
-        // 首次安装没有该键 → 走默认开启；用户关闭过（持久化为 false）→ 尊重用户选择。
+        // 首次安装没有该键 → 走默认关闭；其余一律尊重持久化值（syncBeautySettings 每次启动落盘，
+        // 老用户升级沿用自己上次的开关状态，不会被新默认翻转）。
         beautyEnabled = (d.object(forKey: "beautyEnabled") as? Bool) ?? BeautyFilterManager.defaultBeautyEnabled
         if d.object(forKey: "beautyIntensity") != nil {
-            beautyIntensity = Float(d.double(forKey: "beautyIntensity"))
+            // 存量迁移：只存着旧默认 0.4 且从未亲手拖过滑杆的用户会被抬到新默认，
+            // 其余情况一律沿用持久化值（判定见 BeautyFilterManager.migratedBeautyIntensity）。
+            let chosen = d.bool(forKey: BeautyFilterManager.beautyIntensityChosenKey)
+            beautyIntensity = BeautyFilterManager.migratedBeautyIntensity(
+                storedValue: Float(d.double(forKey: "beautyIntensity")),
+                userDidChoose: chosen
+            )
         } else {
             beautyIntensity = BeautyFilterManager.defaultBeautyIntensity
         }
-        naturalFilterEnabled = d.bool(forKey: "naturalFilterEnabled")
-        filterStyleID = d.string(forKey: "filterStyleID") ?? FilterStyle.original.rawValue
-        eyeBrightenEnabled = d.bool(forKey: "eyeBrightenEnabled")
+        // ---- build 32 删减：以下三个旧键不再作为配置项存在 ----
+        // naturalFilterEnabled：旧「自然滤镜」布尔开关，能力已被 filterStyleID 完全覆盖，
+        // 这里做一次性迁移（仅当用户没有自选过其它风格时才落到 natural），随后清除。
+        let legacyNatural = d.bool(forKey: "naturalFilterEnabled")
+        // 非法/已删除的 rawValue（如 coolWhite、solidColor 系）统一回退，不会崩也不会残留。
+        let storedStyle = d.string(forKey: "filterStyleID") ?? FilterStyle.original.rawValue
+        filterStyleID = FilterStyle(rawValue: storedStyle)?.rawValue ?? FilterStyle.original.rawValue
+        if legacyNatural, FilterStyle(rawValue: filterStyleID) == .original {
+            filterStyleID = FilterStyle.natural.rawValue
+        }
+        d.removeObject(forKey: "naturalFilterEnabled")
+        d.removeObject(forKey: "eyeBrightenEnabled")   // 亮眼：实测把眼周高频抬到 88%，删
+        d.removeObject(forKey: "teethWhitenEnabled")   // 美牙：闭嘴时反噬唇色，删
         lipTintEnabled = d.bool(forKey: "lipTintEnabled")
-        teethWhitenEnabled = d.bool(forKey: "teethWhitenEnabled")
         if d.object(forKey: "retouchIntensity") != nil {
             retouchIntensity = Float(d.double(forKey: "retouchIntensity"))
         }
@@ -309,15 +391,20 @@ class CameraManager: NSObject, ObservableObject {
         let d = UserDefaults.standard
         d.set(beautyEnabled, forKey: "beautyEnabled")
         d.set(Double(beautyIntensity), forKey: "beautyIntensity")
-        d.set(naturalFilterEnabled, forKey: "naturalFilterEnabled")
         d.set(filterStyleID, forKey: "filterStyleID")
-        d.set(eyeBrightenEnabled, forKey: "eyeBrightenEnabled")
         d.set(lipTintEnabled, forKey: "lipTintEnabled")
-        d.set(teethWhitenEnabled, forKey: "teethWhitenEnabled")
         d.set(Double(retouchIntensity), forKey: "retouchIntensity")
         d.set(backgroundMode.rawValue, forKey: "backgroundMode")
         d.set(captionsEnabled, forKey: "captionsEnabled")
         d.set(captionLanguage.rawValue, forKey: "captionLanguage")
+    }
+
+    /// 设置页保存时调用：置位「用户亲手改过强度」，此后 `BeautyFilterManager.migratedBeautyIntensity`
+    /// 的存量迁移不再覆盖他的选择。只在真正经过强度滑杆的保存路径调用（应用预设不算）。
+    func markBeautyIntensityChosen() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: BeautyFilterManager.beautyIntensityChosenKey) else { return }
+        d.set(true, forKey: BeautyFilterManager.beautyIntensityChosenKey)
     }
 
     /// Select the best capture format for the requested resolution & frame rate.
@@ -688,6 +775,46 @@ class CameraManager: NSObject, ObservableObject {
                     }
                 }
 
+                // 双摄拍照输出（照片 ISP）：与系统相机同一套 Smart HDR / 多帧降噪 / Deep Fusion
+                // 成像处理，解决「美颜关成片与系统相机不一致」（视频流抓帧是视频 ISP 单帧）。
+                // MultiCamSession 允许多个 PhotoOutput（WWDC19 session 249）。
+                let rearPhotoOutput = AVCapturePhotoOutput()
+                rearPhotoOutput.maxPhotoQualityPrioritization = .quality
+                rearPhotoOutput.isHighResolutionCaptureEnabled = true
+                var rearPhotoAdded = false
+                if session.canAddOutput(rearPhotoOutput) {
+                    session.addOutputWithNoConnections(rearPhotoOutput)
+                    let photoConn = AVCaptureConnection(inputPorts: frontVideoPorts, output: rearPhotoOutput)
+                    if session.canAddConnection(photoConn) {
+                        session.addConnection(photoConn)
+                        if photoConn.isVideoOrientationSupported { photoConn.videoOrientation = .portrait }
+                        if photoConn.isVideoMirroringSupported {
+                            photoConn.automaticallyAdjustsVideoMirroring = false
+                            photoConn.isVideoMirrored = false
+                        }
+                        rearPhotoAdded = true
+                    }
+                }
+
+                let selfiePhotoOutput = AVCapturePhotoOutput()
+                selfiePhotoOutput.maxPhotoQualityPrioritization = .quality
+                selfiePhotoOutput.isHighResolutionCaptureEnabled = true
+                var selfiePhotoAdded = false
+                if session.canAddOutput(selfiePhotoOutput) {
+                    session.addOutputWithNoConnections(selfiePhotoOutput)
+                    let photoConn = AVCaptureConnection(inputPorts: backVideoPorts, output: selfiePhotoOutput)
+                    if session.canAddConnection(photoConn) {
+                        session.addConnection(photoConn)
+                        if photoConn.isVideoOrientationSupported { photoConn.videoOrientation = .portrait }
+                        // 镜像语义与自拍视频流一致：成片人像左右与预览相同
+                        if photoConn.isVideoMirroringSupported {
+                            photoConn.automaticallyAdjustsVideoMirroring = false
+                            photoConn.isVideoMirrored = true
+                        }
+                        selfiePhotoAdded = true
+                    }
+                }
+
                 // Preview layer - for rear camera (main view, no beauty needed)
                 let mainLayer = AVCaptureVideoPreviewLayer()
                 mainLayer.setSessionWithNoConnection(session)
@@ -770,10 +897,15 @@ class CameraManager: NSObject, ObservableObject {
                     if rearOutputAdded {
                         self.rearVideoDataOutput = rearDataOutput
                     }
+                    if rearPhotoAdded && selfiePhotoAdded {
+                        self.rearPhotoOutput = rearPhotoOutput
+                        self.selfiePhotoOutput = selfiePhotoOutput
+                        self.photoOutputsConfigured = true
+                    }
 
                     self.isCameraConfigured = true
                     self.isReady = true
-                    
+
                     let elapsed = Date().timeIntervalSince(setupStart)
                     os_log("[Startup] isCameraConfigured=true after %{public}.3fs", log: startupLog, type: .info, elapsed)
                 }
@@ -969,15 +1101,10 @@ class CameraManager: NSObject, ObservableObject {
 
     /// 双摄拍照：取后置主画面与自拍画面的最近一帧，按当前布局合成为一张照片并保存到系统相册。
     /// 录制中也可触发：使用录制开始时的布局 / 镜像 / 水印快照，不触碰录像输出，不打断录像。
+    /// 双摄拍照入口。主路径走照片 ISP（AVCapturePhotoOutput，Smart HDR / 多帧降噪，
+    /// 与系统相机同一套成像处理）；照片输出不可用或配对失败时回退视频帧抓帧。
     func captureDualPhoto() {
         guard isCameraConfigured, !isCapturingPhoto, !isProcessing, !isCountingDown else { return }
-        let frames = photoFrameStore.snapshot()
-        guard let rear = frames.rear, let selfie = frames.selfie else {
-            print("[Photo] skipped: frame not ready (rear=\(frames.rear != nil) selfie=\(frames.selfie != nil))")
-            exportMessage = L10n.photoNotReady
-            return
-        }
-        print("[Photo] capture start rear=\(CVPixelBufferGetWidth(rear))x\(CVPixelBufferGetHeight(rear)) selfie=\(CVPixelBufferGetWidth(selfie))x\(CVPixelBufferGetHeight(selfie))")
 
         isCapturingPhoto = true
         photoFlash = true
@@ -987,7 +1114,7 @@ class CameraManager: NSObject, ObservableObject {
 
         let isPro = PurchaseManager.shared.isPro
         let snapshot = effectiveBeautySnapshot()
-        // 基础人像美颜对所有用户生效（默认开启）；滤镜/精修/抠像等进阶效果已在
+        // 基础人像美颜对所有用户生效（默认关闭，可在设置开启）；滤镜/精修/抠像等进阶效果已在
         // effectiveBeautySnapshot 中按 Pro 剥离，这里只看是否还有任何需要处理的效果。
         let applyEffects = BeautyFilterManager.needsProcessing(snapshot)
         let canvas = PhotoComposer.outputSize(for: settings.resolution)
@@ -1018,6 +1145,137 @@ class CameraManager: NSObject, ObservableObject {
         let showBranding = !isPro
         let beauty = beautyFilterManager
 
+        // 合成与保存两条拍照路径共用（主线程触发，内部 hop 到 videoProcessingQueue）
+        let composeAndSave: (CVPixelBuffer, CVPixelBuffer) -> Void = { [weak self] rear, selfie in
+            self?.renderAndSaveDualPhoto(rear: rear, selfie: selfie, canvas: canvas, layout: layout,
+                                         swapped: swapped, applyEffects: applyEffects, snapshot: snapshot,
+                                         beauty: beauty, watermark: watermark, showBranding: showBranding)
+        }
+
+        // 拍照主路径：照片 ISP 与系统相机同一套处理；失败/不可用回退视频帧
+        if photoOutputsConfigured, let rearOutput = rearPhotoOutput, let selfieOutput = selfiePhotoOutput {
+            captureViaPhotoISP(rearOutput: rearOutput, selfieOutput: selfieOutput,
+                               then: composeAndSave,
+                               fallback: { [weak self] in
+                                   self?.captureFallbackFromVideoFrames(then: composeAndSave)
+                               })
+        } else {
+            captureFallbackFromVideoFrames(then: composeAndSave)
+        }
+    }
+
+    /// 回退路径：取两路最近视频帧（视频 ISP 单帧）走同一合成。
+    private func captureFallbackFromVideoFrames(then: @escaping (CVPixelBuffer, CVPixelBuffer) -> Void) {
+        let frames = photoFrameStore.snapshot()
+        guard let rear = frames.rear, let selfie = frames.selfie else {
+            print("[Photo] skipped: frame not ready (rear=\(frames.rear != nil) selfie=\(frames.selfie != nil))")
+            isCapturingPhoto = false
+            exportMessage = L10n.photoNotReady
+            return
+        }
+        print("[Photo] capture start (video frames) rear=\(CVPixelBufferGetWidth(rear))x\(CVPixelBufferGetHeight(rear)) selfie=\(CVPixelBufferGetWidth(selfie))x\(CVPixelBufferGetHeight(selfie))")
+        then(rear, selfie)
+    }
+
+    /// 照片 ISP 双拍：同时触发两路 PhotoOutput，两路都到达后交给 then；
+    /// 任一路失败或 1.2s 内未齐，用最近视频帧补位（补不齐则走 fallback 报「画面未就绪」）。
+    private func captureViaPhotoISP(
+        rearOutput: AVCapturePhotoOutput,
+        selfieOutput: AVCapturePhotoOutput,
+        then: @escaping (CVPixelBuffer, CVPixelBuffer) -> Void,
+        fallback: @escaping () -> Void
+    ) {
+        let pairStore = LatestFrameStore()
+        photoCaptureGeneration += 1
+        let generation = photoCaptureGeneration
+        photoPairDelivered = false
+
+        let adapterRear = PhotoCaptureAdapter { [weak self] buffer in
+            guard let self = self else { return }
+            if let buffer = buffer { pairStore.setRear(buffer) }
+            DispatchQueue.main.async {
+                self.finishPhotoPair(generation: generation, pairStore: pairStore,
+                                     force: buffer == nil, then: then, fallback: fallback)
+            }
+        }
+        let adapterSelfie = PhotoCaptureAdapter { [weak self] buffer in
+            guard let self = self else { return }
+            if let buffer = buffer { pairStore.setSelfie(buffer) }
+            DispatchQueue.main.async {
+                self.finishPhotoPair(generation: generation, pairStore: pairStore,
+                                     force: buffer == nil, then: then, fallback: fallback)
+            }
+        }
+        // AVCapturePhotoOutput 不持有 delegate：拍照期间必须强引用适配器，投递完成后释放
+        photoCaptureAdapters = [adapterRear, adapterSelfie]
+
+        rearOutput.capturePhoto(with: Self.makePhotoSettings(for: rearOutput), delegate: adapterRear)
+        selfieOutput.capturePhoto(with: Self.makePhotoSettings(for: selfieOutput), delegate: adapterSelfie)
+        print("[Photo] photo-ISP capture triggered generation=\(generation)")
+
+        // 超时兜底：个别机型照片回调偶发不来，用视频帧补位保证拍照总能出图
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.finishPhotoPair(generation: generation, pairStore: pairStore,
+                                  force: true, then: then, fallback: fallback)
+        }
+    }
+
+    /// 与系统相机同款的拍照设置：默认编码 + 质量优先（Smart HDR / Deep Fusion 全开）
+    private static func makePhotoSettings(for output: AVCapturePhotoOutput) -> AVCapturePhotoSettings {
+        let settings = AVCapturePhotoSettings()
+        settings.flashMode = .off
+        // QualityPrioritization 不是 Comparable（iOS 26 SDK），用 rawValue 比较
+        if output.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.quality.rawValue {
+            settings.photoQualityPrioritization = .quality
+        }
+        return settings
+    }
+
+    /// 照片配对投递：两路齐（或 force 时用视频帧补位）后恰好投递一次。
+    private func finishPhotoPair(
+        generation: Int,
+        pairStore: LatestFrameStore,
+        force: Bool,
+        then: @escaping (CVPixelBuffer, CVPixelBuffer) -> Void,
+        fallback: @escaping () -> Void
+    ) {
+        guard generation == photoCaptureGeneration, !photoPairDelivered else { return }
+        let photoFrames = pairStore.snapshot()
+        var rear = photoFrames.rear
+        var selfie = photoFrames.selfie
+        if rear == nil || selfie == nil {
+            guard force else { return }
+            let videoFrames = photoFrameStore.snapshot()
+            if rear == nil { rear = videoFrames.rear }
+            if selfie == nil { selfie = videoFrames.selfie }
+        }
+        guard let rear = rear, let selfie = selfie else {
+            photoPairDelivered = true
+            photoCaptureAdapters = []
+            print("[Photo] photo-ISP failed and no video fallback frames")
+            fallback()
+            return
+        }
+        photoPairDelivered = true
+        photoCaptureAdapters = []
+        print("[Photo] photo-ISP pair ready rear=\(CVPixelBufferGetWidth(rear))x\(CVPixelBufferGetHeight(rear)) selfie=\(CVPixelBufferGetWidth(selfie))x\(CVPixelBufferGetHeight(selfie))")
+        then(rear, selfie)
+    }
+
+    /// 合成与保存（美颜开/关共用）：videoProcessingQueue 上渲染双摄合成图，
+    /// 成功后写本地 JPEG 副本并保存到系统相册。
+    private func renderAndSaveDualPhoto(
+        rear: CVPixelBuffer,
+        selfie: CVPixelBuffer,
+        canvas: CGSize,
+        layout: RecordingLayout,
+        swapped: Bool,
+        applyEffects: Bool,
+        snapshot: BeautyFilterManager.Settings,
+        beauty: BeautyFilterManager,
+        watermark: CompositeBaker.Watermark?,
+        showBranding: Bool
+    ) {
         videoProcessingQueue.async { [weak self] in
             let cgImage = PhotoComposer.renderPhoto(
                 rear: rear,
@@ -1100,18 +1358,15 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     /// 实际生效的美颜设置快照（预览与导出共用）。
-    /// 基础人像美颜（脸部分区磨皮 + 美白/调色）对全部用户开放且默认开启；
+    /// 基础人像美颜（脸部分区磨皮 + 美白/调色）对全部用户开放（默认关闭，可在设置开启）；
     /// 滤镜风格、局部精修、虚拟背景仍为 Pro 能力，未解锁时在此统一剥离，
     /// 避免「预览有、导出没有」或「Pro 过期后仍免费使用」的不一致。
     /// 注意：仅清洗生效快照，原始字段仍由 persistBeautySettings 原样持久化。
     func effectiveBeautySnapshot() -> BeautyFilterManager.Settings {
         var s = beautySnapshotForBake()
         guard !PurchaseManager.shared.isPro else { return s }
-        s.filterEnabled = false
         s.filterStyleID = FilterStyle.original.rawValue
-        s.eyeBrightenEnabled = false
         s.lipTintEnabled = false
-        s.teethWhitenEnabled = false
         s.backgroundMode = .off
         return s
     }
@@ -1122,11 +1377,8 @@ class CameraManager: NSObject, ObservableObject {
         return BeautyFilterManager.Settings(
             beautyEnabled: beautyEnabled,
             beautyIntensity: beautyIntensity,
-            filterEnabled: naturalFilterEnabled || style != .original,
             filterStyleID: style.rawValue,
-            eyeBrightenEnabled: eyeBrightenEnabled,
             lipTintEnabled: lipTintEnabled,
-            teethWhitenEnabled: teethWhitenEnabled,
             retouchIntensity: retouchIntensity,
             backgroundMode: backgroundMode
         )
@@ -1554,7 +1806,7 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
     ) async {
         let snapshot = effectiveBeautySnapshot()
         let pro = PurchaseManager.shared.isPro
-        // 基础人像美颜对所有用户烘入（默认开启）；滤镜/精修/抠像等进阶项已由
+        // 基础人像美颜对所有用户烘入（开启与否跟随用户设置）；滤镜/精修/抠像等进阶项已由
         // effectiveBeautySnapshot 按 Pro 剥离；字幕保持仅 Pro。
         let effectsOn = BeautyFilterManager.needsProcessing(snapshot)
         let wantCaptions = captionsEnabled && pro
@@ -1618,7 +1870,10 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
                         box.selfieForExport = bakedURL
                     } catch {
                         print("Effect bake failed: \(error.localizedDescription)")
+                        // 烘片失败会退回未加特效的原片，必须让用户知道，
+                        // 否则只会以为「美颜没生效」
                         box.selfieForExport = raw
+                        Task { @MainActor in self.exportMessage = L10n.effectBakeFailed }
                     }
                 }
                 let src = box.selfieForExport ?? raw
@@ -1812,6 +2067,8 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
             } catch {
                 print("Fallback bake failed: \(error.localizedDescription)")
                 try? FileManager.default.removeItem(at: bakedURL)
+                // 合成会直接用未加特效的原片，提示用户成片里没有美颜/字幕
+                exportMessage = L10n.effectBakeFailed
             }
         }
 

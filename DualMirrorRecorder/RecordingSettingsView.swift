@@ -12,11 +12,9 @@ struct RecordingSettingsView: View {
     // Local state to reduce SwiftUI updates
     @State private var localBeautyEnabled: Bool = BeautyFilterManager.defaultBeautyEnabled
     @State private var localBeautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity
-    @State private var localNaturalFilterEnabled: Bool = false
     @State private var localFilterStyleID: String = FilterStyle.original.rawValue
-    @State private var localEyeBrighten: Bool = false
+    // 局部精修只剩唇色（亮眼/美牙实测无收益，已随能力下架）
     @State private var localLipTint: Bool = false
-    @State private var localTeethWhiten: Bool = false
     @State private var localRetouchIntensity: Float = 0.5
     @State private var localBackgroundMode: BeautyFilterManager.BackgroundMode = .off
     @State private var localCaptionsEnabled: Bool = false
@@ -74,11 +72,8 @@ struct RecordingSettingsView: View {
     private func syncFromCameraManager() {
         localBeautyEnabled = cameraManager.beautyEnabled
         localBeautyIntensity = cameraManager.beautyIntensity
-        localNaturalFilterEnabled = cameraManager.naturalFilterEnabled
         localFilterStyleID = cameraManager.filterStyleID
-        localEyeBrighten = cameraManager.eyeBrightenEnabled
         localLipTint = cameraManager.lipTintEnabled
-        localTeethWhiten = cameraManager.teethWhitenEnabled
         localRetouchIntensity = cameraManager.retouchIntensity
         localBackgroundMode = cameraManager.backgroundMode
         localCaptionsEnabled = cameraManager.captionsEnabled
@@ -93,11 +88,10 @@ struct RecordingSettingsView: View {
     private func applyLocalChanges() {
         cameraManager.beautyEnabled = localBeautyEnabled
         cameraManager.beautyIntensity = localBeautyIntensity
-        cameraManager.naturalFilterEnabled = localNaturalFilterEnabled
+        // 经过设置页保存 = 用户亲手碰过强度滑杆，之后不再做默认值迁移。
+        cameraManager.markBeautyIntensityChosen()
         cameraManager.filterStyleID = localFilterStyleID
-        cameraManager.eyeBrightenEnabled = localEyeBrighten
         cameraManager.lipTintEnabled = localLipTint
-        cameraManager.teethWhitenEnabled = localTeethWhiten
         cameraManager.retouchIntensity = localRetouchIntensity
         cameraManager.backgroundMode = localBackgroundMode
         cameraManager.captionsEnabled = localCaptionsEnabled
@@ -177,7 +171,7 @@ struct RecordingSettingsView: View {
     
     private var beautySection: some View {
         Section {
-            // 美颜磨皮：基础人脸美颜对所有用户开放且默认开启，可随时关闭
+            // 美颜磨皮：基础人脸美颜对所有用户开放且默认关闭，可随时开启
             Toggle(L10n.beautySmoothing, isOn: $localBeautyEnabled)
 
             if localBeautyEnabled {
@@ -243,11 +237,9 @@ struct RecordingSettingsView: View {
                 .font(.subheadline)
                 .foregroundColor(.secondary)
 
-                retouchRow(L10n.eyeBrighten, "eye", isOn: $localEyeBrighten)
                 retouchRow(L10n.lipTint, "drop.fill", isOn: $localLipTint)
-                retouchRow(L10n.teethWhiten, "sparkles", isOn: $localTeethWhiten)
 
-                if (localEyeBrighten || localLipTint || localTeethWhiten) && purchaseManager.isPro {
+                if localLipTint && purchaseManager.isPro {
                     HStack {
                         Text(L10n.retouchIntensity)
                         Slider(value: $localRetouchIntensity, in: 0...1, step: 0.1)
@@ -370,8 +362,6 @@ struct RecordingSettingsView: View {
                 return
             }
             localFilterStyleID = style.rawValue
-            // "自然" 仍同步旧的 naturalFilter 开关，保证行为兼容
-            localNaturalFilterEnabled = (style == .natural)
         }) {
             VStack(spacing: 4) {
                 Image(systemName: style.symbolName)
