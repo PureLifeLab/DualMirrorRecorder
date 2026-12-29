@@ -45,6 +45,11 @@ struct VideoPlayerView: View {
                 // Video info
                 videoInfoBar
 
+                // 免费用户的升级提示（不拦截任何操作）
+                if !purchaseManager.isPro {
+                    proUpsellBanner
+                }
+
                 // Action buttons
                 actionBar
             }
@@ -112,54 +117,51 @@ struct VideoPlayerView: View {
         .background(Color.black.opacity(0.9))
     }
 
+    /// 转化入口保留，但改成「提示」而不是「拦截」：不弹付费墙、不挡分享，
+    /// 用户主动点才进去。单独占一行，避免和时长/体积抢宽度，长语种也不会截断。
+    /// 免费用户看到的差异只有品牌水印、4K、时长上限这三项，文案不额外承诺别的。
+    private var proUpsellBanner: some View {
+        Button(action: { showPaywall = true }) {
+            HStack(spacing: 6) {
+                Image(systemName: "crown.fill")
+                    .font(.system(size: 11))
+                Text(L10n.proUpsellHint)
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .opacity(0.7)
+            }
+            .foregroundColor(.black)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.92))
+        }
+    }
+
     // MARK: - Action Bar
 
     private var actionBar: some View {
         HStack(spacing: 32) {
-            // Share
-            Button(action: {
-                if purchaseManager.isPro {
-                    showShareSheet = true
-                } else {
-                    showPaywall = true
-                }
-            }) {
+            // Share —— 对所有用户开放：成片本来就会自动存进系统相册，
+            // 应用内再加锁拦不住分享，只会在用户最想发出去的那一刻制造摩擦。
+            Button(action: { showShareSheet = true }) {
                 VStack(spacing: 4) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.title3)
-                        if !purchaseManager.isPro {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 8))
-                                .foregroundColor(.orange)
-                                .offset(x: 4, y: -4)
-                        }
-                    }
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.title3)
                     Text(L10n.share)
                         .font(.caption2)
                 }
                 .foregroundColor(.white)
             }
 
-            // Export to Photos
-            Button(action: {
-                if purchaseManager.isPro {
-                    exportToPhotos()
-                } else {
-                    showPaywall = true
-                }
-            }) {
+            // Export to Photos —— 同上：只是把已属于用户的文件再存一次，不该收费
+            Button(action: { exportToPhotos() }) {
                 VStack(spacing: 4) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "photo.on.rectangle")
-                            .font(.title3)
-                        if !purchaseManager.isPro {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 8))
-                                .foregroundColor(.orange)
-                                .offset(x: 4, y: -4)
-                        }
-                    }
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.title3)
                     Text(L10n.exportToAlbum)
                         .font(.caption2)
                 }

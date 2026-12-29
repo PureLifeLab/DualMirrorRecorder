@@ -133,6 +133,16 @@ struct GalleryView: View {
         .onAppear {
             storageManager.cleanUpOrphanedRecords()
             photoManager.cleanUpOrphanedRecords()
+#if DEBUG
+            // 走查用：-uiPreviewPlayer 直接打开第一条成片的播放页，用来核对
+            // 操作栏与免费用户升级提示的布局（仅 DEBUG，不影响正式包）。
+            if ProcessInfo.processInfo.arguments.contains("-uiPreviewPlayer"),
+               selectedVideo == nil, let first = storageManager.videos.first {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    selectedVideo = first
+                }
+            }
+#endif
         }
     }
 
