@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ms"><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;background:#F3F4FF}
+.banner{position:relative;width:3840px;height:1646px;overflow:hidden;
+  background:
+    radial-gradient(1300px 900px at 16% 10%, rgba(255,212,236,.80) 0%, rgba(255,212,236,0) 70%),
+    radial-gradient(1400px 1000px at 86% 88%, rgba(204,194,255,.78) 0%, rgba(204,194,255,0) 70%),
+    radial-gradient(1700px 1000px at 52% 50%, rgba(255,255,255,.94) 0%, rgba(255,255,255,0) 74%),
+    linear-gradient(118deg,#F7F2FF 0%, #EDF1FF 32%, #F2EEFF 62%, #FFEFF8 100%)}
+.blob{position:absolute;border-radius:50%;filter:blur(60px)}
+.bub{position:absolute;border-radius:50%;width:1em;height:1em;
+  background:radial-gradient(circle at 34% 28%, var(--c1) 0%, var(--c2) 50%, var(--c3) 100%);
+  box-shadow:
+    inset -0.045em -0.06em 0.12em rgba(28,16,96,.26),
+    inset 0.035em 0.045em 0.09em rgba(255,255,255,.58),
+    0 0.07em 0.16em rgba(56,54,160,.20)}
+.bub::before{content:"";position:absolute;left:15%;top:9%;width:42%;height:28%;border-radius:50%;
+  background:radial-gradient(closest-side, rgba(255,255,255,.98) 0%, rgba(255,255,255,.62) 45%, rgba(255,255,255,0) 100%);
+  transform:rotate(-28deg)}
+.bub::after{content:"";position:absolute;right:12%;bottom:12%;width:30%;height:18%;border-radius:50%;
+  background:radial-gradient(closest-side, rgba(255,255,255,.62) 0%, rgba(255,255,255,0) 100%);
+  transform:rotate(-24deg)}
+.bub.soft{box-shadow:
+    inset -0.05em -0.07em 0.15em rgba(110,110,200,.20),
+    inset 0.04em 0.05em 0.10em rgba(255,255,255,.88),
+    0 0.06em 0.14em rgba(90,90,180,.14)}
+.lock{position:absolute;left:1097px;top:493px;width:1646px;height:661px;display:flex;align-items:center;justify-content:center}
+.lock-in{display:flex;align-items:center;gap:var(--gap)}
+.icon{width:var(--isz);height:var(--isz);border-radius:23%;overflow:hidden;flex:none;
+  box-shadow:0 0.14em 0.28em rgba(52,36,140,.28), 0 0.045em 0.10em rgba(52,36,140,.18), 0 0 0 2px rgba(255,255,255,.62)}
+.icon img{width:100%;height:100%;display:block}
+.txt{display:flex;flex-direction:column;justify-content:center}
+.kick{font-family:var(--wf);font-weight:600;font-size:var(--ksz);letter-spacing:var(--kls);padding-left:var(--kls);
+  color:rgba(27,28,68,.46);line-height:1;margin-bottom:var(--kmb);white-space:nowrap}
+.word{font-family:var(--wf);font-weight:600;font-size:var(--wsz);letter-spacing:var(--wls);line-height:1.1;
+  color:#1B1C44;white-space:nowrap;-webkit-text-stroke:var(--wst) #1B1C44}
+.tag{margin-top:var(--tmt);font-family:var(--wf);font-weight:500;font-size:var(--tsz);letter-spacing:var(--tls);
+  padding-left:var(--tls);color:rgba(27,28,68,.60);white-space:nowrap;display:flex;align-items:center;gap:26px;line-height:1.1}
+.tag i{display:block;width:62px;height:6px;border-radius:3px;flex:none;background:linear-gradient(90deg,#5E72FF,#B078FF)}
+</style><style>.banner{--wf:-apple-system,"SF Pro Display","Helvetica Neue",sans-serif;--isz:304px;--gap:60px;--ksz:32px;--kls:12px;--kmb:26px;--wsz:132px;--wls:1px;--wst:0px;--tsz:52px;--tls:0.5px;--tmt:34px}</style></head>
+<body>
+<div class="banner">
+  <div class="blob" style="left:150px;top:40px;width:960px;height:960px;background:radial-gradient(closest-side,rgba(255,190,226,.62) 0%,rgba(255,255,255,0) 100%)"></div><div class="blob" style="left:320px;top:1250px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(196,186,255,.52) 0%,rgba(255,255,255,0) 100%)"></div><div class="blob" style="left:2900px;top:1150px;width:1000px;height:1000px;background:radial-gradient(closest-side,rgba(188,178,255,.58) 0%,rgba(255,255,255,0) 100%)"></div><div class="blob" style="left:3300px;top:80px;width:760px;height:760px;background:radial-gradient(closest-side,rgba(176,214,255,.50) 0%,rgba(255,255,255,0) 100%)"></div><div class="blob" style="left:1500px;top:20px;width:760px;height:760px;background:radial-gradient(closest-side,rgba(255,255,255,.70) 0%,rgba(255,255,255,0) 100%)"></div>
+  <div class="bub" style="left:-75px;top:35px;font-size:430px;--c1:#C9D2FF;--c2:#6F80FF;--c3:#2B3BE0"></div><div class="bub" style="left:375px;top:515px;font-size:190px;--c1:#E3D4FF;--c2:#9C6BFF;--c3:#4E22D8"></div><div class="bub" style="left:-15px;top:755px;font-size:150px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:370px;top:990px;font-size:300px;--c1:#D2F3FF;--c2:#58B6FF;--c3:#1567E0"></div><div class="bub" style="left:45px;top:1270px;font-size:340px;--c1:#E3D4FF;--c2:#9C6BFF;--c3:#4E22D8"></div><div class="bub" style="left:640px;top:270px;font-size:120px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:645px;top:1445px;font-size:150px;--c1:#C9D2FF;--c2:#6F80FF;--c3:#2B3BE0"></div><div class="bub soft" style="left:-10px;top:1165px;font-size:100px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub" style="left:840px;top:-30px;font-size:180px;--c1:#D2F3FF;--c2:#58B6FF;--c3:#1567E0"></div><div class="bub soft" style="left:800px;top:870px;font-size:70px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub" style="left:933px;top:1288px;font-size:84px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:3510px;top:45px;font-size:420px;--c1:#E3D4FF;--c2:#9C6BFF;--c3:#4E22D8"></div><div class="bub" style="left:3300px;top:460px;font-size:170px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:3675px;top:630px;font-size:230px;--c1:#C9D2FF;--c2:#6F80FF;--c3:#2B3BE0"></div><div class="bub" style="left:3365px;top:1080px;font-size:310px;--c1:#D2F3FF;--c2:#58B6FF;--c3:#1567E0"></div><div class="bub" style="left:3660px;top:1415px;font-size:170px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:3165px;top:1385px;font-size:140px;--c1:#E3D4FF;--c2:#9C6BFF;--c3:#4E22D8"></div><div class="bub" style="left:3035px;top:190px;font-size:120px;--c1:#D2F3FF;--c2:#58B6FF;--c3:#1567E0"></div><div class="bub" style="left:2840px;top:1505px;font-size:90px;--c1:#C9D2FF;--c2:#6F80FF;--c3:#2B3BE0"></div><div class="bub soft" style="left:3575px;top:935px;font-size:90px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub" style="left:3265px;top:85px;font-size:70px;--c1:#C9D2FF;--c2:#6F80FF;--c3:#2B3BE0"></div><div class="bub" style="left:2685px;top:-5px;font-size:150px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:1475px;top:30px;font-size:170px;--c1:#C9D2FF;--c2:#6F80FF;--c3:#2B3BE0"></div><div class="bub" style="left:2290px;top:30px;font-size:140px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub" style="left:1710px;top:1525px;font-size:100px;--c1:#E3D4FF;--c2:#9C6BFF;--c3:#4E22D8"></div><div class="bub" style="left:2049px;top:1559px;font-size:72px;--c1:#D2F3FF;--c2:#58B6FF;--c3:#1567E0"></div><div class="bub" style="left:2448px;top:1508px;font-size:64px;--c1:#FFD6EC;--c2:#FF7FBE;--c3:#D62F8E"></div><div class="bub soft" style="left:1352px;top:1582px;font-size:56px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub soft" style="left:1130px;top:525px;font-size:40px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub soft" style="left:2677px;top:537px;font-size:46px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub soft" style="left:1145px;top:1097px;font-size:26px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div><div class="bub soft" style="left:2666px;top:1089px;font-size:32px;--c1:#FFFFFF;--c2:#F1EEFF;--c3:#CFC9F2"></div>
+  <div class="lock"><div class="lock-in">
+    <div class="icon"><img src="assets/icon.png" alt=""></div>
+    <div class="txt">
+      <div class="kick">DUAL-CAMERA RECORDING</div>
+      <div class="word">DualView Camera</div>
+      <div class="tag"><i></i><span>Video dan foto dengan dua kamera serentak.</span></div>
+    </div>
+  </div></div>
+</div>
+</body></html>
