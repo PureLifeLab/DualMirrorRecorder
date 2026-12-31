@@ -1,0 +1,40 @@
+Rakam sekali, terus kongsi. Rakam serentak dari kamera hadapan dan belakang, terus jadi klip menegak 9:16 dua sudut — kecantikan, kabus latar belakang dan kapsyen dibakar ke dalam video semasa merakam, jadi fail eksport sedia kongsi tanpa sunting semula. Video tindak balas, jualan secara langsung, ulasan kedai, tutorial, perbandingan kecergasan, rakaman dalam dan luar kereta — semuanya sekali rakam.
+
+Tiga perkara yang kamera stok atau editor komposit kamera tidak berikan:
+· Hasil menegak dua sudut yang tangkapan dua kamera sistem tidak boleh hasilkan — tangkapan dua kamera sistem memaku tingkap kecil dan memotongnya apabila dipotong menegak. Di sini Picture-in-Picture, Split Mengufuk dan Split Menegak semua mengeksport klip menegak sedia kongsi, dan tingkap PiP boleh diseret ke mana-mana.
+· Kecantikan / kabus latar belakang / kapsyen dibakar ke dalam fail, bukan sekadar pratonton — apa yang anda nampak ialah apa yang disimpan; siap merakam, siap menyunting.
+· Dua trek berasingan — kamera hadapan dan belakang masing-masing disimpan dalam fail sendiri, supaya anda boleh eksport dan laras berasingan, bukan satu imej yang diratakan.
+
+Semua kandungan:
+· Rakaman kamera dua sebenar — hadapan dan belakang berjalan serentak, digabungkan masa nyata
+· Tiga susun atur pro — Picture-in-Picture, Split Mengufuk, Split Menegak
+· 4K Ultra HD — 4K / 2.7K / 1080P, sehingga 60FPS
+· Kecantikan wajah — mencerahkan tona dan melembutkan garis sedikit sambil mengekalkan tekstur kulit sebenar, tiada kabur seluruh muka; kamera hadapan sahaja, diproses sepenuhnya pada peranti
+· 5 gaya penapis — Asal, Semula Jadi, Segar, Krim, Filem, digunakan satu ketikan
+· Sentuhan warna bibir pada peranti — diletakkan melalui penanda arah wajah, hanya bibir berubah
+· Latar maya — pengecaman orang pada peranti mengkaburkan latar belakang manakala anda kekal tajam
+· Kapsyen langsung — pertuturan ditukar kepada teks pada peranti selepas merakam dan dibakar ke dalam video, sepenuhnya luar talian
+· Kawalan pro — penstabilan video, kunci pendedahan / fokus / imbangan putih
+· Tanda air fleksibel — teks tersuai + cap masa masa nyata, 4 kedudukan
+· PiP seret — alihkan tingkap dengan bebas, ketik dua kali untuk melekap ke sudut
+· Berfungsi pada iPhone lama — tangkapan dua kamera berjalan pada iPhone XS dan ke atas
+
+Buka kunci Pro (beli sekali, pembeli sedia ada percuma):
+· Panjang rakaman tanpa had (versi percuma terhad 60 saat)
+· Semua susun atur tanpa sekatan
+· 4K / 2.7K + 60FPS + H.265
+· Kecantikan, penapis dan sentuhan warna bibir
+· Kecantikan, kabus latar belakang dan kapsyen dibakar ke fail eksport
+· Latar maya: kabus latar belakang
+· Kapsyen langsung dibakar ke video, pada peranti
+· Jeda & sambung rakaman
+· Output dua nisbah aspek (9:16 + 16:9)
+· Tanda air tersuai & buang tanda air aplikasi
+· Semua tetapan pro (penstabilan / pendedahan / fokus / kunci WB)
+· Eksport ke Photos + kongsi
+
+Janji privasi:
+Berjalan sepenuhnya luar talian. Tiada pengumpulan data, tiada iklan, tiada SDK pihak ketiga, tiada pelayan. Rakaman anda kekal pada peranti anda.
+
+Keperluan:
+iPhone XS atau lebih baharu, iOS 16.0+

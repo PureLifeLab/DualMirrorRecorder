@@ -11,6 +11,112 @@ enum CameraPosition {
     case back
 }
 
+enum CaptureMode: String {
+    case dual
+    case single
+
+    var displayName: String {
+        switch self {
+        case .dual: return L10n.modeDual
+        case .single: return L10n.modeSingle
+        }
+    }
+}
+
+/// Rear lens choice in single-camera mode. `double` uses a 2x crop so it works
+/// on every iPhone; `telephoto` is only offered on models with a dedicated
+/// telephoto lens (3×/5×, derived from the virtual device's switch-over points).
+enum SingleLens: String, CaseIterable {
+    case ultraWide = "0.5"
+    case wide = "1"
+    case double = "2"
+    case telephoto = "tele"
+
+    var displayFactor: CGFloat {
+        switch self {
+        case .ultraWide: return 0.5
+        case .wide: return 1
+        case .double: return 2
+        case .telephoto: return 5
+        }
+    }
+
+    var displayLabel: String { Self.label(for: self, telephotoFactor: displayFactor) }
+
+    static func label(for lens: SingleLens, telephotoFactor: CGFloat) -> String {
+        let factor = lens == .telephoto ? telephotoFactor : lens.displayFactor
+        if abs(factor - factor.rounded()) < 0.05 {
+            return "\(Int(factor.rounded()))×"
+        }
+        return String(format: "%.1f×", factor)
+    }
+
+    static func availableBackLenses() -> [SingleLens] {
+        var lenses: [SingleLens] = []
+        let back = CameraManager.singleBackDevice()
+        if back != nil,
+           AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) != nil {
+            lenses.append(.ultraWide)
+        }
+        lenses.append(.wide)
+        lenses.append(.double)
+        if let camera = back,
+           CameraManager.telephotoDisplayFactor(for: camera) != nil {
+            lenses.append(.telephoto)
+        }
+        return lenses
+    }
+}
+
+enum FlashMode: String, CaseIterable {
+    case off
+    case auto
+    case on
+
+    var next: FlashMode {
+        switch self {
+        case .off: return .auto
+        case .auto: return .on
+        case .on: return .off
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .off: return "bolt.slash.fill"
+        case .auto: return "bolt.badge.automatic.fill"
+        case .on: return "bolt.fill"
+        }
+    }
+
+    var isActive: Bool { self != .off }
+
+    var photoFlashMode: AVCaptureDevice.FlashMode {
+        switch self {
+        case .off: return .off
+        case .auto: return .auto
+        case .on: return .on
+        }
+    }
+}
+
+/// Thread-safe flag telling the nonisolated sample-buffer callback whether the
+/// active session is single-camera mode (where both camera positions need the
+/// beauty pipeline, not just the selfie side).
+final class SingleModeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+
+    func setEnabled(_ value: Bool) {
+        lock.lock(); enabled = value; lock.unlock()
+    }
+
+    func isEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return enabled
+    }
+}
+
 enum RecordingLayout {
     case pictureInPicture
     case splitScreen         // Left-right
@@ -173,7 +279,13 @@ class CameraManager: NSObject, ObservableObject {
     @Published var recordingDuration = 0
     @Published var freeTimeRemaining: Int? = nil  // Shows countdown for free users
     @Published var freeLimitReached: Bool = false   // Triggers paywall after free trial ends
-    @Published var flashEnabled = false
+    @Published var flashMode: FlashMode = .off
+    @Published var exposureBias: Float = 0
+    @Published var isFocusExposureLocked = false
+    @Published var showExposureControl = false
+    @Published var showGridLines = false
+    @Published var showLevel = false
+    @Published var mirrorFrontCamera = true
     @Published var cameraError: String?
     /// Transient message for background export / save-to-album failures.
     /// Shown as an alert so it never blocks the camera with the full-screen error overlay.
@@ -186,6 +298,9 @@ class CameraManager: NSObject, ObservableObject {
     @Published var photoToastMessage: String?
     @Published var isCameraConfigured = false
     @Published var isReady = false
+    @Published var captureMode: CaptureMode = .dual
+    @Published var singleCameraPosition: CameraPosition = .back
+    @Published var singleLens: SingleLens = .wide
     @Published var currentLayout: RecordingLayout = .pictureInPicture
     @Published var countdownValue: Int = 0
     @Published var isCountingDown = false
@@ -242,6 +357,45 @@ class CameraManager: NSObject, ObservableObject {
         return AVCaptureMultiCamSession.isMultiCamSupported
     }
 
+    /// Mode switch is only allowed while idle so the active session can be rebuilt safely.
+    var canSwitchCaptureMode: Bool {
+        !isRecording && !isCountingDown && !isProcessing && !isCapturingPhoto
+    }
+
+    var isSingleMode: Bool {
+        captureMode == .single
+    }
+
+    /// Front-facing single-camera capture has no flash or torch.
+    var canUseFlash: Bool {
+        if captureMode == .single {
+            guard singleCameraPosition == .back else { return false }
+            guard let camera = singleCamera else { return true }
+            return camera.hasTorch || camera.hasFlash
+        }
+        return true
+    }
+
+    private(set) lazy var availableSingleLenses: [SingleLens] = SingleLens.availableBackLenses()
+
+    private(set) lazy var singleTelephotoFactor: CGFloat = {
+        guard let camera = Self.singleBackDevice() else { return 5.0 }
+        return Self.telephotoDisplayFactor(for: camera) ?? 5.0
+    }()
+
+    func singleLensLabel(_ lens: SingleLens) -> String {
+        SingleLens.label(for: lens, telephotoFactor: singleTelephotoFactor)
+    }
+
+    var shouldShowSingleLensSelector: Bool {
+        captureMode == .single && singleCameraPosition == .back && availableSingleLenses.count > 1
+    }
+
+    var canSwitchSingleLens: Bool {
+        isSingleMode && singleCameraPosition == .back && isCameraConfigured && !isConfiguringSession
+            && !isRecording && !isProcessing && !isCountingDown && !isCapturingPhoto
+    }
+
     /// AVCaptureMovieFileOutput only supports real pause/resume on iOS 18+.
     /// On iOS 16/17 the underlying output keeps writing while "paused", so the
     /// UI must not offer a control that silently records unwanted footage.
@@ -259,6 +413,21 @@ class CameraManager: NSObject, ObservableObject {
     private var backMovieOutput: AVCaptureMovieFileOutput?
     private var frontPreviewLayer: AVCaptureVideoPreviewLayer?
     private var backPreviewLayer: AVCaptureVideoPreviewLayer?
+
+    // Single-camera mode uses one standard AVCaptureSession with one active lens.
+    private var singleSession: AVCaptureSession?
+    private var singleCamera: AVCaptureDevice?
+    private var singleInput: AVCaptureDeviceInput?
+    private var singleAudioInput: AVCaptureDeviceInput?
+    private var singleMovieOutput: AVCaptureMovieFileOutput?
+    private var singleVideoDataOutput: AVCaptureVideoDataOutput?
+    private var singlePhotoOutput: AVCapturePhotoOutput?
+    private var singlePhotoDelivered = false
+    nonisolated private let singleModeGate = SingleModeGate()
+    private var isConfiguringSession = false
+    private var recordingMode: CaptureMode = .dual
+    private var recordingSinglePosition: CameraPosition = .back
+    private var exposureControlGeneration = 0
     private var recordingTimer: Timer?
     private var countdownTimer: Timer?
     private var audioInput: AVCaptureDeviceInput?
@@ -338,6 +507,8 @@ class CameraManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        restoreCaptureMode()
+        restoreCaptureAssistSettings()
         restoreBeautySettings()
         // 把恢复出来的（或首启默认的）美颜设置写入 beautyFilterManager。
         // 之前只在设置页点 Done / 应用预设时才同步，启动后 manager 一直停在默认全关，
@@ -345,6 +516,47 @@ class CameraManager: NSObject, ObservableObject {
         syncBeautySettings()
         let elapsed = Date().timeIntervalSince(cmInitTime)
         os_log("[Startup] CameraManager.init done after %{public}.3fs", log: startupLog, type: .info, elapsed)
+    }
+
+    // MARK: - Capture mode persistence
+
+    private func restoreCaptureMode() {
+        let d = UserDefaults.standard
+        if let raw = d.string(forKey: "captureMode"), let saved = CaptureMode(rawValue: raw) {
+            captureMode = saved
+        }
+        if let raw = d.string(forKey: "singleCameraPosition"), raw == "front" {
+            singleCameraPosition = .front
+        } else {
+            singleCameraPosition = .back
+        }
+        // Devices without multi-camera support are single-camera only.
+        if !AVCaptureMultiCamSession.isMultiCamSupported {
+            captureMode = .single
+        }
+    }
+
+    // MARK: - Capture assist persistence
+
+    private func restoreCaptureAssistSettings() {
+        let d = UserDefaults.standard
+        showGridLines = d.bool(forKey: "showGridLines")
+        showLevel = d.bool(forKey: "showLevel")
+        mirrorFrontCamera = (d.object(forKey: "mirrorFrontCamera") as? Bool) ?? true
+        if let raw = d.string(forKey: "singleLens"),
+           let lens = SingleLens(rawValue: raw),
+           availableSingleLenses.contains(lens) {
+            singleLens = lens
+        } else {
+            singleLens = .wide
+        }
+    }
+
+    func saveCaptureAssistSettings() {
+        let d = UserDefaults.standard
+        d.set(showGridLines, forKey: "showGridLines")
+        d.set(showLevel, forKey: "showLevel")
+        d.set(mirrorFrontCamera, forKey: "mirrorFrontCamera")
     }
 
     // MARK: - Beauty settings persistence
@@ -412,14 +624,20 @@ class CameraManager: NSObject, ObservableObject {
     nonisolated private static func selectVideoFormat(
         for device: AVCaptureDevice,
         resolution: VideoResolution,
-        frameRate: VideoFrameRate
+        frameRate: VideoFrameRate,
+        preferMultiCam: Bool = true
     ) -> AVCaptureDevice.Format? {
         let target = resolution.dimensions
         let targetFPS = Double(frameRate.rawValue)
         let targetArea = Int(target.width) * Int(target.height)
 
-        let multiCamFormats = device.formats.filter { $0.isMultiCamSupported }
-        let pool = multiCamFormats.isEmpty ? device.formats : multiCamFormats
+        let pool: [AVCaptureDevice.Format]
+        if preferMultiCam {
+            let multiCamFormats = device.formats.filter { $0.isMultiCamSupported }
+            pool = multiCamFormats.isEmpty ? device.formats : multiCamFormats
+        } else {
+            pool = device.formats
+        }
 
         var best: AVCaptureDevice.Format?
         var bestScore = Int.max
@@ -473,16 +691,144 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// Rear virtual device that wraps ultra-wide + wide (+ telephoto) so lens
+    /// switching is a zoom ramp inside one session instead of recreating it.
+    nonisolated static func singleBackDevice() -> AVCaptureDevice? {
+        for type in [AVCaptureDevice.DeviceType.builtInTripleCamera, .builtInDualWideCamera] {
+            if let device = AVCaptureDevice.default(type, for: .video, position: .back) {
+                return device
+            }
+        }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+
+    nonisolated static func isVirtualMultiWideDevice(_ type: AVCaptureDevice.DeviceType) -> Bool {
+        type == .builtInTripleCamera || type == .builtInDualWideCamera
+    }
+
+    nonisolated static func wideBaseZoom(
+        deviceType: AVCaptureDevice.DeviceType,
+        minZoom: CGFloat,
+        switchOverFactors: [CGFloat]
+    ) -> CGFloat {
+        let lower = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0
+        guard isVirtualMultiWideDevice(deviceType) else { return lower }
+        return switchOverFactors.first { $0.isFinite && $0 > lower } ?? lower * 2.0
+    }
+
+    /// Optical zoom label of the telephoto constituent (3×, 5×, ...), derived
+    /// from the second switch-over point relative to the wide base.
+    nonisolated static func telephotoDisplayFactor(
+        deviceType: AVCaptureDevice.DeviceType,
+        minZoom: CGFloat,
+        switchOverFactors: [CGFloat]
+    ) -> CGFloat? {
+        guard deviceType == .builtInTripleCamera else { return nil }
+        let lower = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0
+        let switches = switchOverFactors.filter { $0.isFinite && $0 > lower }
+        guard switches.count >= 2, switches[0] > 0 else { return nil }
+        let ratio = switches[1] / switches[0]
+        return ratio > 1 ? ratio : nil
+    }
+
+    nonisolated static func telephotoDisplayFactor(for camera: AVCaptureDevice) -> CGFloat? {
+        telephotoDisplayFactor(
+            deviceType: camera.deviceType,
+            minZoom: camera.minAvailableVideoZoomFactor,
+            switchOverFactors: camera.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        )
+    }
+
+    nonisolated static func maxSingleZoomFactor(for camera: AVCaptureDevice) -> CGFloat {
+        let base = wideBaseZoom(
+            deviceType: camera.deviceType,
+            minZoom: camera.minAvailableVideoZoomFactor,
+            switchOverFactors: camera.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        )
+        let cap = base * 10.0
+        let hardwareMax = camera.maxAvailableVideoZoomFactor
+        guard hardwareMax.isFinite, hardwareMax > 0 else { return cap }
+        return min(hardwareMax, cap)
+    }
+
+    /// Map a displayed lens choice (0.5×/1×/2×/telephoto) to an `AVCaptureDevice.videoZoomFactor`.
+    /// On virtual multi-wide devices the minimum factor is the ultra-wide full FOV
+    /// (0.5×) and the first switch-over factor is the wide full FOV (1×).
+    nonisolated static func singleZoomFactor(
+        for lens: SingleLens,
+        deviceType: AVCaptureDevice.DeviceType,
+        minZoom: CGFloat,
+        switchOverFactors: [CGFloat]
+    ) -> CGFloat {
+        let lower = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0
+        if isVirtualMultiWideDevice(deviceType) {
+            let wideBase = wideBaseZoom(
+                deviceType: deviceType,
+                minZoom: lower,
+                switchOverFactors: switchOverFactors
+            )
+            switch lens {
+            case .ultraWide: return lower
+            case .wide: return wideBase
+            case .double: return wideBase * 2.0
+            case .telephoto:
+                let teleSwitch = switchOverFactors.first { $0.isFinite && $0 > wideBase }
+                return teleSwitch ?? wideBase * 5.0
+            }
+        }
+        switch lens {
+        case .double: return lower * 2.0
+        case .telephoto: return lower * 5.0
+        case .ultraWide, .wide: return lower
+        }
+    }
+
+    nonisolated static func singleZoomFactor(for lens: SingleLens, camera: AVCaptureDevice) -> CGFloat {
+        singleZoomFactor(
+            for: lens,
+            deviceType: camera.deviceType,
+            minZoom: camera.minAvailableVideoZoomFactor,
+            switchOverFactors: camera.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        )
+    }
+
+    nonisolated static func applyTorch(to camera: AVCaptureDevice?, mode: FlashMode, isRecording: Bool) {
+        guard let camera = camera, camera.hasTorch else { return }
+        let target: AVCaptureDevice.TorchMode
+        switch mode {
+        case .off:
+            target = .off
+        case .on:
+            target = .on
+        case .auto:
+            target = (isRecording && camera.isTorchModeSupported(.auto)) ? .auto : .off
+        }
+        guard camera.isTorchModeSupported(target), camera.torchMode != target else { return }
+        do {
+            try camera.lockForConfiguration()
+            camera.torchMode = target
+            camera.unlockForConfiguration()
+        } catch {
+            print("Failed to apply torch mode: \(error)")
+        }
+    }
+
     /// Configure camera format for the requested resolution & frame rate, preferring SDR to avoid dark preview.
     nonisolated private static func configureVideoFormat(
         _ device: AVCaptureDevice,
         resolution: VideoResolution,
-        frameRate: VideoFrameRate
+        frameRate: VideoFrameRate,
+        preferMultiCam: Bool = true
     ) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
-        if let format = selectVideoFormat(for: device, resolution: resolution, frameRate: frameRate) {
+        if let format = selectVideoFormat(
+            for: device,
+            resolution: resolution,
+            frameRate: frameRate,
+            preferMultiCam: preferMultiCam
+        ) {
             applyVideoFormat(format, to: device, frameRate: frameRate)
         }
 
@@ -597,10 +943,235 @@ class CameraManager: NSObject, ObservableObject {
 
     /// Start camera session after permissions confirmed.
     func startCameraSession() {
-        guard let main = mainPreviewViewRef, let pip = pipPreviewViewRef else { return }
-        guard !isCameraConfigured else { return }
+        guard let main = mainPreviewViewRef else { return }
+        guard !isCameraConfigured, !isConfiguringSession else { return }
         if AVCaptureDevice.authorizationStatus(for: .video) != .authorized { return }
-        setupCameras(mainPreviewView: main, pipPreviewView: pip, mainPosition: .back, pipPosition: .front)
+        if !AVCaptureMultiCamSession.isMultiCamSupported {
+            captureMode = .single
+        }
+        if captureMode == .single {
+            isConfiguringSession = true
+            setupSingleCameraSession(previewView: main, position: singleCameraPosition)
+        } else {
+            guard let pip = pipPreviewViewRef else { return }
+            isConfiguringSession = true
+            setupCameras(mainPreviewView: main, pipPreviewView: pip, mainPosition: .back, pipPosition: .front)
+        }
+    }
+
+    /// Switch between dual-camera and single-camera capture, rebuilding the active session.
+    func setCaptureMode(_ mode: CaptureMode) {
+        guard mode != captureMode, canSwitchCaptureMode else { return }
+        if mode == .dual && !supportsMultiCam { return }
+        guard isCameraConfigured else { return }
+        captureMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "captureMode")
+        rebuildActiveCameraSession()
+    }
+
+    func toggleCaptureMode() {
+        setCaptureMode(captureMode == .dual ? .single : .dual)
+    }
+
+    private func rebuildActiveCameraSession() {
+        guard mainPreviewViewRef != nil else { return }
+        cameraError = nil
+        clearActiveSession(clearPreviewViewRefs: false)
+        isCameraConfigured = false
+        isReady = false
+        startCameraSession()
+    }
+
+    private func setupSingleCameraSession(previewView: UIView, position: CameraPosition) {
+        let setupStart = Date()
+        let currentSettings = self.settings
+        let mirrorFront = self.mirrorFrontCamera
+        let selectedLens = self.singleLens
+        let flashAtSetup = self.flashMode
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            let session = AVCaptureSession()
+            session.beginConfiguration()
+            if session.canSetSessionPreset(.high) {
+                session.sessionPreset = .high
+            }
+
+            do {
+                let devicePosition: AVCaptureDevice.Position = position == .front ? .front : .back
+                let camera: AVCaptureDevice
+                if position == .back {
+                    guard let back = Self.singleBackDevice() else { throw CameraError.deviceNotFound }
+                    camera = back
+                } else {
+                    guard let front = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) else {
+                        throw CameraError.deviceNotFound
+                    }
+                    camera = front
+                }
+                try Self.configureVideoFormat(
+                    camera,
+                    resolution: currentSettings.resolution,
+                    frameRate: currentSettings.frameRate,
+                    preferMultiCam: false
+                )
+                let initialZoom = position == .back ? Self.singleZoomFactor(for: selectedLens, camera: camera) : 1.0
+                do {
+                    try camera.lockForConfiguration()
+                    let maxZoom = Self.maxSingleZoomFactor(for: camera)
+                    camera.videoZoomFactor = Self.clampZoom(
+                        initialZoom,
+                        min: camera.minAvailableVideoZoomFactor,
+                        max: maxZoom
+                    )
+                    camera.unlockForConfiguration()
+                } catch {
+                    print("Failed to apply initial lens zoom: \(error)")
+                }
+
+                let videoInput = try AVCaptureDeviceInput(device: camera)
+                guard session.canAddInput(videoInput) else { throw CameraError.configurationFailed }
+                session.addInputWithNoConnections(videoInput)
+
+                var audioInput: AVCaptureDeviceInput?
+                if let mic = AVCaptureDevice.default(.builtInMicrophone, for: .audio, position: .unspecified),
+                   let micInput = try? AVCaptureDeviceInput(device: mic),
+                   session.canAddInput(micInput) {
+                    session.addInputWithNoConnections(micInput)
+                    audioInput = micInput
+                }
+
+                let videoPorts = videoInput.ports(for: .video, sourceDeviceType: camera.deviceType, sourceDevicePosition: camera.position)
+                guard let videoPort = videoPorts.first else { throw CameraError.configurationFailed }
+
+                // Single movie output
+                let movieOutput = AVCaptureMovieFileOutput()
+                movieOutput.maxRecordedDuration = CMTime(seconds: 3600, preferredTimescale: 600)
+                guard session.canAddOutput(movieOutput) else { throw CameraError.configurationFailed }
+                session.addOutputWithNoConnections(movieOutput)
+
+                let movieVideoConn = AVCaptureConnection(inputPorts: [videoPort], output: movieOutput)
+                guard session.canAddConnection(movieVideoConn) else { throw CameraError.configurationFailed }
+                session.addConnection(movieVideoConn)
+                if movieVideoConn.isVideoOrientationSupported { movieVideoConn.videoOrientation = .portrait }
+                if movieVideoConn.isVideoMirroringSupported {
+                    movieVideoConn.automaticallyAdjustsVideoMirroring = false
+                    movieVideoConn.isVideoMirrored = (position == .front && mirrorFront)
+                }
+                if movieVideoConn.isVideoStabilizationSupported {
+                    movieVideoConn.preferredVideoStabilizationMode = currentSettings.stabilizeVideo ? .auto : .off
+                }
+                if let audioInput = audioInput {
+                    let audioPorts = audioInput.ports(for: .audio, sourceDeviceType: audioInput.device.deviceType, sourceDevicePosition: .unspecified)
+                    if !audioPorts.isEmpty {
+                        let movieAudioConn = AVCaptureConnection(inputPorts: audioPorts, output: movieOutput)
+                        if session.canAddConnection(movieAudioConn) {
+                            session.addConnection(movieAudioConn)
+                        }
+                    }
+                }
+                Self.applyMovieOutputSettings(currentSettings, frontOutput: movieOutput, backOutput: nil)
+
+                // Video data output: drives beauty preview and photo fallback on both lenses.
+                let dataOutput = AVCaptureVideoDataOutput()
+                dataOutput.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                dataOutput.alwaysDiscardsLateVideoFrames = true
+                guard session.canAddOutput(dataOutput) else { throw CameraError.configurationFailed }
+                session.addOutputWithNoConnections(dataOutput)
+                let dataConn = AVCaptureConnection(inputPorts: [videoPort], output: dataOutput)
+                guard session.canAddConnection(dataConn) else { throw CameraError.configurationFailed }
+                session.addConnection(dataConn)
+                if dataConn.isVideoOrientationSupported { dataConn.videoOrientation = .portrait }
+                if dataConn.isVideoMirroringSupported {
+                    dataConn.automaticallyAdjustsVideoMirroring = false
+                    dataConn.isVideoMirrored = (position == .front && mirrorFront)
+                }
+
+                // Single photo output
+                let photoOutput = AVCapturePhotoOutput()
+                photoOutput.maxPhotoQualityPrioritization = .quality
+                photoOutput.isHighResolutionCaptureEnabled = true
+                guard session.canAddOutput(photoOutput) else { throw CameraError.configurationFailed }
+                session.addOutputWithNoConnections(photoOutput)
+                let photoConn = AVCaptureConnection(inputPorts: [videoPort], output: photoOutput)
+                guard session.canAddConnection(photoConn) else { throw CameraError.configurationFailed }
+                session.addConnection(photoConn)
+                if photoConn.isVideoOrientationSupported { photoConn.videoOrientation = .portrait }
+                if photoConn.isVideoMirroringSupported {
+                    photoConn.automaticallyAdjustsVideoMirroring = false
+                    photoConn.isVideoMirrored = (position == .front && mirrorFront)
+                }
+
+                // Hardware preview layer for the single active lens
+                let previewLayer = AVCaptureVideoPreviewLayer()
+                previewLayer.setSessionWithNoConnection(session)
+                previewLayer.videoGravity = .resizeAspectFill
+                let previewConn = AVCaptureConnection(inputPort: videoPort, videoPreviewLayer: previewLayer)
+                guard session.canAddConnection(previewConn) else { throw CameraError.configurationFailed }
+                session.addConnection(previewConn)
+                if previewConn.isVideoOrientationSupported { previewConn.videoOrientation = .portrait }
+                if previewConn.isVideoMirroringSupported {
+                    previewConn.automaticallyAdjustsVideoMirroring = false
+                    previewConn.isVideoMirrored = (position == .front && mirrorFront)
+                }
+
+                session.commitConfiguration()
+
+                DispatchQueue.main.async {
+                    previewView.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+                    previewLayer.frame = previewView.bounds
+                    previewView.layer.addSublayer(previewLayer)
+
+                    let overlayLayer = CALayer()
+                    overlayLayer.frame = previewView.bounds
+                    overlayLayer.contentsGravity = .resizeAspectFill
+                    overlayLayer.masksToBounds = true
+                    previewView.layer.addSublayer(overlayLayer)
+
+                    let needsBeauty = BeautyFilterManager.needsProcessing(self.effectiveBeautySnapshot())
+                    previewLayer.isHidden = needsBeauty
+                    overlayLayer.isHidden = !needsBeauty
+
+                    self.frontPreviewLayer = previewLayer
+                    self.backPreviewLayer = nil
+                    self.pipCameraPreviewLayer = nil
+                    self.physicalFrontPreviewLayer = nil
+                    self.beautyOverlayLayer = overlayLayer
+                    self.singleSession = session
+                    self.singleCamera = camera
+                    self.singleInput = videoInput
+                    self.singleAudioInput = audioInput
+                    self.singleMovieOutput = movieOutput
+                    self.singleVideoDataOutput = dataOutput
+                    self.singlePhotoOutput = photoOutput
+                    self.physicalBackCamera = camera.position == .back ? camera : nil
+                    if position == .back, !self.availableSingleLenses.contains(selectedLens) {
+                        self.singleLens = .wide
+                        UserDefaults.standard.set(SingleLens.wide.rawValue, forKey: "singleLens")
+                    }
+                    self.isConfiguringSession = false
+                    self.isCameraConfigured = true
+                    self.isReady = true
+
+                    let elapsed = Date().timeIntervalSince(setupStart)
+                    os_log("[Startup] single camera configured after %{public}.3fs", log: startupLog, type: .info, elapsed)
+                }
+
+                dataOutput.setSampleBufferDelegate(self, queue: self.videoProcessingQueue)
+                self.singleModeGate.setEnabled(true)
+                self.currentZoomFactor = initialZoom
+                session.startRunning()
+                Self.applyTorch(to: camera, mode: flashAtSetup, isRecording: false)
+            } catch {
+                print("Single camera setup failed: \(error)")
+                self.singleModeGate.setEnabled(false)
+                DispatchQueue.main.async {
+                    self.isConfiguringSession = false
+                    self.cameraError = L10n.cameraSetupFailed
+                }
+            }
+        }
     }
 
     /// Request photo library permission (call before saving video)
@@ -626,11 +1197,14 @@ class CameraManager: NSObject, ObservableObject {
         let setupStart = Date()
         os_log("[Startup] setupCameras start", log: startupLog, type: .info)
         let currentSettings = self.settings
+        let mirrorFront = self.mirrorFrontCamera
+        let flashAtSetup = self.flashMode
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
 
             guard AVCaptureMultiCamSession.isMultiCamSupported else {
                 DispatchQueue.main.async {
+                    self.isConfiguringSession = false
                     self.cameraError = L10n.dualCameraRequiresNewerDevice
                 }
                 return
@@ -716,7 +1290,7 @@ class CameraManager: NSObject, ObservableObject {
                         // 不依赖 automaticallyAdjustsVideoMirroring 在不同 iOS 版本上的默认行为。
                         if conn.isVideoMirroringSupported {
                             conn.automaticallyAdjustsVideoMirroring = false
-                            conn.isVideoMirrored = true
+                            conn.isVideoMirrored = backCam.position == .front && mirrorFront
                         }
                         if conn.isVideoStabilizationSupported {
                             conn.preferredVideoStabilizationMode = currentSettings.stabilizeVideo ? .auto : .off
@@ -750,7 +1324,7 @@ class CameraManager: NSObject, ObservableObject {
                         if dataConn.isVideoOrientationSupported { dataConn.videoOrientation = .portrait }
                         if dataConn.isVideoMirroringSupported {
                             dataConn.automaticallyAdjustsVideoMirroring = false
-                            dataConn.isVideoMirrored = true
+                            dataConn.isVideoMirrored = backCam.position == .front && mirrorFront
                         }
                         beautyOutputAdded = true
                     }
@@ -769,7 +1343,7 @@ class CameraManager: NSObject, ObservableObject {
                         if rearConn.isVideoOrientationSupported { rearConn.videoOrientation = .portrait }
                         if rearConn.isVideoMirroringSupported {
                             rearConn.automaticallyAdjustsVideoMirroring = false
-                            rearConn.isVideoMirrored = false
+                            rearConn.isVideoMirrored = frontCam.position == .front && mirrorFront
                         }
                         rearOutputAdded = true
                     }
@@ -790,7 +1364,7 @@ class CameraManager: NSObject, ObservableObject {
                         if photoConn.isVideoOrientationSupported { photoConn.videoOrientation = .portrait }
                         if photoConn.isVideoMirroringSupported {
                             photoConn.automaticallyAdjustsVideoMirroring = false
-                            photoConn.isVideoMirrored = false
+                            photoConn.isVideoMirrored = frontCam.position == .front && mirrorFront
                         }
                         rearPhotoAdded = true
                     }
@@ -809,7 +1383,7 @@ class CameraManager: NSObject, ObservableObject {
                         // 镜像语义与自拍视频流一致：成片人像左右与预览相同
                         if photoConn.isVideoMirroringSupported {
                             photoConn.automaticallyAdjustsVideoMirroring = false
-                            photoConn.isVideoMirrored = true
+                            photoConn.isVideoMirrored = backCam.position == .front && mirrorFront
                         }
                         selfiePhotoAdded = true
                     }
@@ -828,6 +1402,10 @@ class CameraManager: NSObject, ObservableObject {
                         if previewConn.isVideoOrientationSupported {
                             previewConn.videoOrientation = .portrait
                         }
+                        if previewConn.isVideoMirroringSupported {
+                            previewConn.automaticallyAdjustsVideoMirroring = false
+                            previewConn.isVideoMirrored = frontCam.position == .front && mirrorFront
+                        }
                     }
                 }
 
@@ -842,7 +1420,7 @@ class CameraManager: NSObject, ObservableObject {
                         if pipPreviewConn.isVideoOrientationSupported { pipPreviewConn.videoOrientation = .portrait }
                         if pipPreviewConn.isVideoMirroringSupported {
                             pipPreviewConn.automaticallyAdjustsVideoMirroring = false
-                            pipPreviewConn.isVideoMirrored = true
+                            pipPreviewConn.isVideoMirrored = backCam.position == .front && mirrorFront
                         }
                     }
                 }
@@ -903,6 +1481,7 @@ class CameraManager: NSObject, ObservableObject {
                         self.photoOutputsConfigured = true
                     }
 
+                    self.isConfiguringSession = false
                     self.isCameraConfigured = true
                     self.isReady = true
 
@@ -922,11 +1501,14 @@ class CameraManager: NSObject, ObservableObject {
                 os_log("[Startup] session.startRunning() start", log: startupLog, type: .info)
                 session.startRunning()
                 os_log("[Startup] session.startRunning() done", log: startupLog, type: .info)
+                let torchCamera = frontCam.position == .back ? frontCam : (backCam.position == .back ? backCam : nil)
+                Self.applyTorch(to: torchCamera, mode: flashAtSetup, isRecording: false)
 
             } catch {
                 print("Camera setup failed: \(error)")
                 os_log("[Startup] camera setup failed: %{public}@", log: startupLog, type: .error, String(describing: error))
                 DispatchQueue.main.async {
+                    self.isConfiguringSession = false
                     self.cameraError = L10n.cameraSetupFailed
                 }
             }
@@ -968,11 +1550,42 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func startRecording() {
+        if captureMode == .single {
+            guard !isRecording, let output = singleMovieOutput, !output.isRecording else { return }
+            recordingMode = .single
+            recordingSinglePosition = singleCameraPosition
+            recordingLayout = currentLayout
+            recordingSwapped = isCamerasSwapped
+            recordingShowWatermark = showWatermark
+            recordingWatermarkText = watermarkText
+            recordingShowTimeWatermark = showTimeWatermark
+            recordingWatermarkPosition = watermarkPosition
+            recordingStartTime = Date()
+
+            let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+            let url = documentsPath.appendingPathComponent("single_\(timestamp).mov")
+            output.startRecording(to: url, recordingDelegate: self)
+
+            isRecording = true
+            isPaused = false
+            recordingDuration = 0
+            startTime = Date()
+            pauseStartDate = nil
+            pausedAccumulated = 0
+            completedRecordingURLs = []
+            pendingRecordingCount = 1
+            startRecordingTimer()
+            applyFlashModeToActiveDevice()
+            return
+        }
+
         guard !isRecording,
               let frontOutput = frontMovieOutput,
               let backOutput = backMovieOutput,
               !frontOutput.isRecording,
               !backOutput.isRecording else { return }
+        recordingMode = .dual
 
         // Save current layout and swap state for composite video generation
         recordingLayout = currentLayout
@@ -1009,6 +1622,7 @@ class CameraManager: NSObject, ObservableObject {
         completedRecordingURLs = []
         pendingRecordingCount = 2
         startRecordingTimer()
+        applyFlashModeToActiveDevice()
     }
 
     func pauseRecording() {
@@ -1016,8 +1630,12 @@ class CameraManager: NSObject, ObservableObject {
         // 若无条件进入暂停态，画面仍在写入却显示已暂停。
         guard supportsPauseResume, isRecording, !isPaused else { return }
         if #available(iOS 18.0, *) {
-            frontMovieOutput?.pauseRecording()
-            backMovieOutput?.pauseRecording()
+            if captureMode == .single {
+                singleMovieOutput?.pauseRecording()
+            } else {
+                frontMovieOutput?.pauseRecording()
+                backMovieOutput?.pauseRecording()
+            }
         } else {
             return
         }
@@ -1029,8 +1647,12 @@ class CameraManager: NSObject, ObservableObject {
     func resumeRecording() {
         guard supportsPauseResume, isRecording, isPaused else { return }
         if #available(iOS 18.0, *) {
-            frontMovieOutput?.resumeRecording()
-            backMovieOutput?.resumeRecording()
+            if captureMode == .single {
+                singleMovieOutput?.resumeRecording()
+            } else {
+                frontMovieOutput?.resumeRecording()
+                backMovieOutput?.resumeRecording()
+            }
         } else {
             return
         }
@@ -1043,12 +1665,17 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func stopRecording() {
-        frontMovieOutput?.stopRecording()
-        backMovieOutput?.stopRecording()
+        if captureMode == .single {
+            singleMovieOutput?.stopRecording()
+        } else {
+            frontMovieOutput?.stopRecording()
+            backMovieOutput?.stopRecording()
+        }
         isRecording = false
         isPaused = false
         recordingDuration = 0  // Reset timer to initial state
         stopRecordingTimer()
+        applyFlashModeToActiveDevice()
     }
 
     private func startRecordingTimer() {
@@ -1085,15 +1712,22 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func toggleFlash() {
-        guard let camera = physicalBackCamera, camera.hasTorch else { return }
+        guard canUseFlash else { return }
+        flashMode = flashMode.next
+        applyFlashModeToActiveDevice()
+    }
 
-        do {
-            try camera.lockForConfiguration()
-            flashEnabled.toggle()
-            camera.torchMode = flashEnabled ? .on : .off
-            camera.unlockForConfiguration()
-        } catch {
-            print("Flash error: \(error)")
+    private var activeCameraDevice: AVCaptureDevice? {
+        if captureMode == .single { return singleCamera }
+        return physicalBackCamera ?? frontCamera
+    }
+
+    private func applyFlashModeToActiveDevice() {
+        let mode = flashMode
+        let recording = isRecording
+        let camera = activeCameraDevice
+        sessionQueue.async {
+            Self.applyTorch(to: camera, mode: mode, isRecording: recording)
         }
     }
 
@@ -1104,6 +1738,10 @@ class CameraManager: NSObject, ObservableObject {
     /// 双摄拍照入口。主路径走照片 ISP（AVCapturePhotoOutput，Smart HDR / 多帧降噪，
     /// 与系统相机同一套成像处理）；照片输出不可用或配对失败时回退视频帧抓帧。
     func captureDualPhoto() {
+        if captureMode == .single {
+            captureSinglePhoto()
+            return
+        }
         guard isCameraConfigured, !isCapturingPhoto, !isProcessing, !isCountingDown else { return }
 
         isCapturingPhoto = true
@@ -1164,6 +1802,140 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Single Photo Capture
+
+    private func captureSinglePhoto() {
+        guard isCameraConfigured, !isCapturingPhoto, !isProcessing, !isCountingDown else { return }
+
+        isCapturingPhoto = true
+        photoFlash = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            self?.photoFlash = false
+        }
+
+        let isPro = PurchaseManager.shared.isPro
+        let snapshot = effectiveBeautySnapshot()
+        let applyEffects = BeautyFilterManager.needsProcessing(snapshot)
+        let cropTemplate = currentAspectRatio
+        let position = isRecording ? recordingSinglePosition : singleCameraPosition
+
+        let watermark: CompositeBaker.Watermark?
+        if isRecording {
+            watermark = recordingShowWatermark
+                ? CompositeBaker.Watermark(
+                    text: recordingWatermarkText,
+                    showTime: recordingShowTimeWatermark,
+                    position: recordingWatermarkPosition,
+                    startTime: recordingStartTime
+                )
+                : nil
+        } else {
+            watermark = showWatermark
+                ? CompositeBaker.Watermark(
+                    text: watermarkText,
+                    showTime: showTimeWatermark,
+                    position: watermarkPosition,
+                    startTime: nil
+                )
+                : nil
+        }
+
+        let showBranding = !isPro
+        let beauty = beautyFilterManager
+
+        let composeAndSave: (CVPixelBuffer) -> Void = { [weak self] buffer in
+            self?.renderAndSaveSinglePhoto(
+                buffer: buffer,
+                cropTemplate: cropTemplate,
+                applyEffects: applyEffects,
+                snapshot: snapshot,
+                beauty: beauty,
+                watermark: watermark,
+                showBranding: showBranding
+            )
+        }
+
+        let fallbackFromFrames: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            let frames = self.photoFrameStore.snapshot()
+            let buffer = position == .front ? frames.selfie : frames.rear
+            guard let buffer = buffer else {
+                print("[Photo] single skipped: frame not ready")
+                self.isCapturingPhoto = false
+                self.exportMessage = L10n.photoNotReady
+                return
+            }
+            composeAndSave(buffer)
+        }
+
+        if let output = singlePhotoOutput {
+            photoCaptureGeneration += 1
+            let generation = photoCaptureGeneration
+            singlePhotoDelivered = false
+            let adapter = PhotoCaptureAdapter { [weak self] buffer in
+                DispatchQueue.main.async {
+                    self?.finishSinglePhoto(
+                        generation: generation,
+                        buffer: buffer,
+                        then: composeAndSave,
+                        fallback: fallbackFromFrames
+                    )
+                }
+            }
+            photoCaptureAdapters = [adapter]
+            output.capturePhoto(with: makePhotoSettings(for: output), delegate: adapter)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.finishSinglePhoto(
+                    generation: generation,
+                    buffer: nil,
+                    then: composeAndSave,
+                    fallback: fallbackFromFrames
+                )
+            }
+        } else {
+            fallbackFromFrames()
+        }
+    }
+
+    private func finishSinglePhoto(
+        generation: Int,
+        buffer: CVPixelBuffer?,
+        then: @escaping (CVPixelBuffer) -> Void,
+        fallback: @escaping () -> Void
+    ) {
+        guard generation == photoCaptureGeneration, !singlePhotoDelivered else { return }
+        singlePhotoDelivered = true
+        photoCaptureAdapters = []
+        if let buffer = buffer {
+            then(buffer)
+        } else {
+            fallback()
+        }
+    }
+
+    private func renderAndSaveSinglePhoto(
+        buffer: CVPixelBuffer,
+        cropTemplate: AspectRatioTemplate,
+        applyEffects: Bool,
+        snapshot: BeautyFilterManager.Settings,
+        beauty: BeautyFilterManager,
+        watermark: CompositeBaker.Watermark?,
+        showBranding: Bool
+    ) {
+        videoProcessingQueue.async { [weak self] in
+            let cgImage = PhotoComposer.renderSinglePhoto(
+                source: buffer,
+                cropTemplate: cropTemplate,
+                applyEffects: applyEffects,
+                beautySettings: snapshot,
+                beauty: beauty,
+                watermark: watermark,
+                showBranding: showBranding
+            )
+            self?.deliverRenderedPhoto(cgImage)
+        }
+    }
+
     /// 回退路径：取两路最近视频帧（视频 ISP 单帧）走同一合成。
     private func captureFallbackFromVideoFrames(then: @escaping (CVPixelBuffer, CVPixelBuffer) -> Void) {
         let frames = photoFrameStore.snapshot()
@@ -1209,8 +1981,8 @@ class CameraManager: NSObject, ObservableObject {
         // AVCapturePhotoOutput 不持有 delegate：拍照期间必须强引用适配器，投递完成后释放
         photoCaptureAdapters = [adapterRear, adapterSelfie]
 
-        rearOutput.capturePhoto(with: Self.makePhotoSettings(for: rearOutput), delegate: adapterRear)
-        selfieOutput.capturePhoto(with: Self.makePhotoSettings(for: selfieOutput), delegate: adapterSelfie)
+        rearOutput.capturePhoto(with: makePhotoSettings(for: rearOutput), delegate: adapterRear)
+        selfieOutput.capturePhoto(with: makePhotoSettings(for: selfieOutput), delegate: adapterSelfie)
         print("[Photo] photo-ISP capture triggered generation=\(generation)")
 
         // 超时兜底：个别机型照片回调偶发不来，用视频帧补位保证拍照总能出图
@@ -1221,9 +1993,13 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     /// 与系统相机同款的拍照设置：默认编码 + 质量优先（Smart HDR / Deep Fusion 全开）
-    private static func makePhotoSettings(for output: AVCapturePhotoOutput) -> AVCapturePhotoSettings {
+    private func makePhotoSettings(for output: AVCapturePhotoOutput) -> AVCapturePhotoSettings {
         let settings = AVCapturePhotoSettings()
-        settings.flashMode = .off
+        if captureMode == .single, singleCameraPosition == .back, singleCamera?.hasFlash == true {
+            settings.flashMode = flashMode.photoFlashMode
+        } else {
+            settings.flashMode = .off
+        }
         // QualityPrioritization 不是 Comparable（iOS 26 SDK），用 rawValue 比较
         if output.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.quality.rawValue {
             settings.photoQualityPrioritization = .quality
@@ -1289,45 +2065,50 @@ class CameraManager: NSObject, ObservableObject {
                 watermark: watermark,
                 showBranding: showBranding
             )
-            guard let cgImage = cgImage else {
-                print("[Photo] render failed")
-                DispatchQueue.main.async {
-                    self?.isCapturingPhoto = false
-                    self?.exportMessage = L10n.photoFailed
-                }
-                return
+            self?.deliverRenderedPhoto(cgImage)
+        }
+    }
+
+    /// Saves a rendered photo (local in-app JPEG + system photo library + toast).
+    /// Must be called on videoProcessingQueue; state updates hop to the main thread.
+    private func deliverRenderedPhoto(_ cgImage: CGImage?) {
+        guard let cgImage = cgImage else {
+            print("[Photo] render failed")
+            DispatchQueue.main.async {
+                self.isCapturingPhoto = false
+                self.exportMessage = L10n.photoFailed
             }
-            // Keep an in-app JPEG copy so the photo shows up in the in-app album
-            // even if writing to the system photo library is denied or fails.
-            let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.92)
-            print("[Photo] rendered \(cgImage.width)x\(cgImage.height) localJpeg=\(jpegData?.count ?? 0) bytes")
-            if let jpegData = jpegData {
-                DispatchQueue.main.async {
-                    if let record = PhotoStorageManager.shared.registerPhoto(jpegData: jpegData) {
-                        print("[Photo] saved local copy: \(record.fileName)")
-                    } else {
-                        print("[Photo] failed to save local copy")
-                    }
+            return
+        }
+        // Keep an in-app JPEG copy so the photo shows up in the in-app album
+        // even if writing to the system photo library is denied or fails.
+        let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.92)
+        print("[Photo] rendered \(cgImage.width)x\(cgImage.height) localJpeg=\(jpegData?.count ?? 0) bytes")
+        if let jpegData = jpegData {
+            DispatchQueue.main.async {
+                if let record = PhotoStorageManager.shared.registerPhoto(jpegData: jpegData) {
+                    print("[Photo] saved local copy: \(record.fileName)")
+                } else {
+                    print("[Photo] failed to save local copy")
                 }
             }
-            PhotoComposer.saveToPhotoLibrary(cgImage) { result in
+        }
+        PhotoComposer.saveToPhotoLibrary(cgImage) { result in
+            switch result {
+            case .success:
+                print("[Photo] saved to system photo library")
+            case .failure(let error):
+                print("[Photo] system photo library save failed: \(error)")
+            }
+            DispatchQueue.main.async {
+                self.isCapturingPhoto = false
                 switch result {
                 case .success:
-                    print("[Photo] saved to system photo library")
-                case .failure(let error):
-                    print("[Photo] system photo library save failed: \(error)")
-                }
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    self.isCapturingPhoto = false
-                    switch result {
-                    case .success:
-                        self.showPhotoToast(L10n.photoSaved)
-                    case .failure(let error as PhotoComposer.SaveError) where error == .permissionDenied:
-                        self.exportMessage = L10n.saveToAlbumPermissionDenied
-                    case .failure:
-                        self.exportMessage = L10n.photoFailed
-                    }
+                    self.showPhotoToast(L10n.photoSaved)
+                case .failure(let error as PhotoComposer.SaveError) where error == .permissionDenied:
+                    self.exportMessage = L10n.saveToAlbumPermissionDenied
+                case .failure:
+                    self.exportMessage = L10n.photoFailed
                 }
             }
         }
@@ -1352,7 +2133,11 @@ class CameraManager: NSObject, ObservableObject {
         let needsBeauty = BeautyFilterManager.needsProcessing(snapshot)
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.pipCameraPreviewLayer?.isHidden = needsBeauty
+            if self.captureMode == .single {
+                self.frontPreviewLayer?.isHidden = needsBeauty
+            } else {
+                self.pipCameraPreviewLayer?.isHidden = needsBeauty
+            }
             self.beautyOverlayLayer?.isHidden = !needsBeauty
         }
     }
@@ -1397,6 +2182,13 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     func swapCameraPositions() {
+        if captureMode == .single {
+            guard !isRecording, !isProcessing, !isCountingDown, !isCapturingPhoto else { return }
+            singleCameraPosition = singleCameraPosition == .front ? .back : .front
+            UserDefaults.standard.set(singleCameraPosition == .front ? "front" : "back", forKey: "singleCameraPosition")
+            rebuildActiveCameraSession()
+            return
+        }
         guard !isRecording else { return }
         guard let mainView = mainPreviewViewRef,
               let pipView = pipPreviewViewRef,
@@ -1454,13 +2246,97 @@ class CameraManager: NSObject, ObservableObject {
         backMovieOutput = tempOutput
     }
 
+    func selectSingleLens(_ lens: SingleLens) {
+        guard canSwitchSingleLens, lens != singleLens else { return }
+        guard availableSingleLenses.contains(lens) else { return }
+        singleLens = lens
+        UserDefaults.standard.set(lens.rawValue, forKey: "singleLens")
+        guard let camera = singleCamera else { return }
+        sessionQueue.async {
+            do {
+                try camera.lockForConfiguration()
+                let target = Self.singleZoomFactor(for: lens, camera: camera)
+                let clamped = Self.clampZoom(
+                    target,
+                    min: camera.minAvailableVideoZoomFactor,
+                    max: Self.maxSingleZoomFactor(for: camera)
+                )
+                if abs(camera.videoZoomFactor - clamped) > 0.001 {
+                    camera.cancelVideoZoomRamp()
+                    camera.ramp(toVideoZoomFactor: clamped, withRate: 12.0)
+                }
+                self.currentZoomFactor = clamped
+                camera.unlockForConfiguration()
+            } catch {
+                print("Failed to switch single lens: \(error)")
+            }
+        }
+    }
+
+    /// Live-apply the front-camera mirroring setting to the active session's
+    /// video connections (preview, video output, photo output).
+    func applyMirrorSettingsToActiveSession() {
+        let mirror = mirrorFrontCamera
+        let single = singleSession
+        let multi = multiCamSession
+        sessionQueue.async {
+            for session in [single, multi].compactMap({ $0 }) {
+                session.beginConfiguration()
+                for connection in session.connections where connection.isVideoMirroringSupported {
+                    let isFront = connection.inputPorts.contains {
+                        $0.mediaType == .video && $0.sourceDevicePosition == .front
+                    }
+                    guard isFront else { continue }
+                    connection.automaticallyAdjustsVideoMirroring = false
+                    connection.isVideoMirrored = mirror
+                }
+                session.commitConfiguration()
+            }
+        }
+    }
+
     func applySettings() {
         guard !isRecording else { return }
+        let currentSettings = self.settings
+        if captureMode == .single {
+            let camera = singleCamera
+            let output = singleMovieOutput
+            let session = singleSession
+            let bias = exposureBias
+            sessionQueue.async {
+                session?.beginConfiguration()
+                Self.applyCameraSettings(currentSettings, to: camera, preferMultiCam: false)
+                if let camera = camera {
+                    do {
+                        try camera.lockForConfiguration()
+                        let maxZoom = Self.maxSingleZoomFactor(for: camera)
+                        camera.videoZoomFactor = Self.clampZoom(
+                            self.currentZoomFactor,
+                            min: camera.minAvailableVideoZoomFactor,
+                            max: maxZoom
+                        )
+                        let deviceBias = Self.clampExposureBias(
+                            bias,
+                            lower: camera.minExposureTargetBias,
+                            upper: camera.maxExposureTargetBias
+                        )
+                        if deviceBias != 0 {
+                            camera.setExposureTargetBias(deviceBias, completionHandler: nil)
+                        }
+                        camera.unlockForConfiguration()
+                    } catch {
+                        print("Failed to restore zoom/exposure: \(error)")
+                    }
+                }
+                Self.applyMovieOutputSettings(currentSettings, frontOutput: output, backOutput: nil)
+                session?.commitConfiguration()
+            }
+            return
+        }
         let backCam = self.backCamera
         let frontCam = self.frontCamera
         let frontOutput = self.frontMovieOutput
         let backOutput = self.backMovieOutput
-        let currentSettings = self.settings
         let session = self.multiCamSession
         sessionQueue.async {
             session?.beginConfiguration()
@@ -1471,7 +2347,11 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    nonisolated private static func applyCameraSettings(_ settings: RecordingSettings, to device: AVCaptureDevice?) {
+    nonisolated private static func applyCameraSettings(
+        _ settings: RecordingSettings,
+        to device: AVCaptureDevice?,
+        preferMultiCam: Bool = true
+    ) {
         guard let device = device else { return }
 
         do {
@@ -1479,7 +2359,12 @@ class CameraManager: NSObject, ObservableObject {
             defer { device.unlockForConfiguration() }
 
             // Resolution + frame rate: select a matching multi-cam capable format.
-            if let format = selectVideoFormat(for: device, resolution: settings.resolution, frameRate: settings.frameRate) {
+            if let format = selectVideoFormat(
+                for: device,
+                resolution: settings.resolution,
+                frameRate: settings.frameRate,
+                preferMultiCam: preferMultiCam
+            ) {
                 applyVideoFormat(format, to: device, frameRate: settings.frameRate)
             }
 
@@ -1511,6 +2396,11 @@ class CameraManager: NSObject, ObservableObject {
     func updatePreviewFrames(mainPreviewView: UIView, pipPreviewView: UIView) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if self.captureMode == .single {
+                self.frontPreviewLayer?.frame = mainPreviewView.bounds
+                self.beautyOverlayLayer?.frame = mainPreviewView.bounds
+                return
+            }
             if self.isCamerasSwapped {
                 // Swapped: renderLayer + pipPreviewLayer on main, previewLayer on pip
                 self.beautyOverlayLayer?.frame = mainPreviewView.bounds
@@ -1525,11 +2415,34 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Tap to Focus
+    // MARK: - Tap to Focus & Exposure
 
-    /// Focus at a normalized point (0...1) on the main camera
+    nonisolated static func clampExposureBias(_ value: Float, lower: Float, upper: Float) -> Float {
+        guard value.isFinite else { return 0 }
+        let lo = Swift.min(lower, upper)
+        let hi = Swift.max(lower, upper)
+        return Swift.max(lo, Swift.min(value, hi))
+    }
+
+    private func scheduleExposureControlHide(after delay: TimeInterval) {
+        exposureControlGeneration += 1
+        let generation = exposureControlGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, self.exposureControlGeneration == generation else { return }
+            self.showExposureControl = false
+        }
+    }
+
+    /// Focus at a normalized point (0...1) on the main camera and reveal the
+    /// exposure compensation control.
     func focusAtPoint(_ point: CGPoint) {
-        guard let device = physicalBackCamera ?? frontCamera else { return }
+        let device = activeCameraDevice
+        guard let device = device else { return }
+        if isFocusExposureLocked {
+            isFocusExposureLocked = false
+        }
+        showExposureControl = true
+        scheduleExposureControlHide(after: 4.0)
         sessionQueue.async {
             do {
                 try device.lockForConfiguration()
@@ -1548,31 +2461,88 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// Adjust exposure compensation in EV (UI range ±2). The value is clamped
+    /// again to the active device's supported range before applying.
+    func setExposureBias(_ value: Float) {
+        let clamped = Self.clampExposureBias(value, lower: -2, upper: 2)
+        exposureBias = clamped
+        showExposureControl = true
+        scheduleExposureControlHide(after: 3.0)
+        let device = activeCameraDevice
+        sessionQueue.async {
+            guard let device = device else { return }
+            do {
+                try device.lockForConfiguration()
+                let deviceBias = Self.clampExposureBias(
+                    clamped,
+                    lower: device.minExposureTargetBias,
+                    upper: device.maxExposureTargetBias
+                )
+                device.setExposureTargetBias(deviceBias, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {
+                print("Failed to set exposure bias: \(error)")
+            }
+        }
+    }
+
+    /// Lock or release AE/AF at the current subject point.
+    func toggleFocusExposureLock() {
+        guard isCameraConfigured else { return }
+        isFocusExposureLocked.toggle()
+        let locked = isFocusExposureLocked
+        showExposureControl = true
+        scheduleExposureControlHide(after: locked ? 6.0 : 3.0)
+        let device = activeCameraDevice
+        sessionQueue.async {
+            guard let device = device else { return }
+            do {
+                try device.lockForConfiguration()
+                if locked {
+                    if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+                    if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+                } else {
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                }
+                device.unlockForConfiguration()
+            } catch {
+                print("Failed to toggle focus/exposure lock: \(error)")
+            }
+        }
+    }
+
     // MARK: - Pinch to Zoom
 
     /// Running zoom factor. Only touched on `sessionQueue` so pinch updates,
     /// zoomEnd and cleanUp never race each other.
     private var currentZoomFactor: CGFloat = 1.0
 
-    /// Clamp a requested zoom factor into the device-supported range [1, max].
+    /// Clamp a requested zoom factor into the device-supported range [min, max].
     /// Pure helper so the clamping rule can be unit-tested without a camera.
-    nonisolated static func clampZoom(_ value: CGFloat, max maxZoom: CGFloat) -> CGFloat {
-        let upper = max(1.0, maxZoom)
-        guard value.isFinite else { return 1.0 }
-        return max(1.0, min(value, upper))
+    nonisolated static func clampZoom(_ value: CGFloat, min minZoom: CGFloat = 1.0, max maxZoom: CGFloat) -> CGFloat {
+        let lower = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0
+        let upper = max(lower, maxZoom.isFinite ? maxZoom : lower)
+        guard value.isFinite else { return lower }
+        return max(lower, min(value, upper))
     }
 
     /// Zoom the main (back) camera by a given multiplier relative to the current zoom.
     func zoom(factor: CGFloat) {
-        guard let device = physicalBackCamera ?? frontCamera else { return }
+        guard let device = activeCameraDevice else { return }
         guard factor.isFinite, factor > 0 else { return }
         sessionQueue.async {
             do {
                 try device.lockForConfiguration()
-                let maxZoom: CGFloat = min(device.activeFormat.videoMaxZoomFactor, 10.0)
+                let minZoom = device.minAvailableVideoZoomFactor
+                let maxZoom = Self.maxSingleZoomFactor(for: device)
                 // Base on the factor we last applied (tracked here on sessionQueue),
                 // not on a main-thread snapshot, so rapid pinch events don't compound.
-                let newFactor = Self.clampZoom(self.currentZoomFactor * factor, max: maxZoom)
+                let newFactor = Self.clampZoom(self.currentZoomFactor * factor, min: minZoom, max: maxZoom)
                 device.videoZoomFactor = newFactor
                 self.currentZoomFactor = newFactor
                 device.unlockForConfiguration()
@@ -1587,6 +2557,89 @@ class CameraManager: NSObject, ObservableObject {
     /// device on the main thread here.
     func zoomEnd() {}
 
+    /// Stops and releases the active capture session (dual or single) and its layers.
+    /// Keeps preview view refs when switching modes so the new session can attach to them.
+    private func clearActiveSession(clearPreviewViewRefs: Bool) {
+        let multi = multiCamSession
+        let single = singleSession
+        let queue = sessionQueue
+        singleModeGate.setEnabled(false)
+        queue.async {
+            multi?.stopRunning()
+            single?.stopRunning()
+            self.currentZoomFactor = 1.0
+        }
+
+        beautyVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        rearVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        singleVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        photoFrameStore.clear()
+        videoProcessingQueue.async {
+            self.beautyFilterManager.resetFaceTracking()
+        }
+        frontPreviewLayer?.removeFromSuperlayer()
+        backPreviewLayer?.removeFromSuperlayer()
+        pipCameraPreviewLayer?.removeFromSuperlayer()
+        physicalFrontPreviewLayer?.removeFromSuperlayer()
+        beautyOverlayLayer?.removeFromSuperlayer()
+
+        for camera in [physicalBackCamera, singleCamera].compactMap({ $0 }) {
+            if camera.hasTorch && camera.torchMode != .off {
+                do {
+                    try camera.lockForConfiguration()
+                    camera.torchMode = .off
+                    camera.unlockForConfiguration()
+                } catch {
+                    print("Failed to turn off torch: \(error)")
+                }
+            }
+        }
+
+        photoCaptureGeneration += 1
+        photoCaptureAdapters = []
+        photoPairDelivered = true
+        singlePhotoDelivered = true
+
+        multiCamSession = nil
+        singleSession = nil
+        frontMovieOutput = nil
+        backMovieOutput = nil
+        singleMovieOutput = nil
+        frontInput = nil
+        backInput = nil
+        audioInput = nil
+        singleInput = nil
+        singleAudioInput = nil
+        frontCamera = nil
+        backCamera = nil
+        singleCamera = nil
+        physicalBackCamera = nil
+        frontPreviewLayer = nil
+        backPreviewLayer = nil
+        pipCameraPreviewLayer = nil
+        physicalFrontPreviewLayer = nil
+        beautyOverlayLayer = nil
+        beautyVideoDataOutput = nil
+        rearVideoDataOutput = nil
+        singleVideoDataOutput = nil
+        singlePhotoOutput = nil
+        rearPhotoOutput = nil
+        selfiePhotoOutput = nil
+        photoOutputsConfigured = false
+        isConfiguringSession = false
+        isCapturingPhoto = false
+        photoFlash = false
+        exposureControlGeneration += 1
+        showExposureControl = false
+        exposureBias = 0
+        isFocusExposureLocked = false
+
+        if clearPreviewViewRefs {
+            mainPreviewViewRef = nil
+            pipPreviewViewRef = nil
+        }
+    }
+
     func cleanUp() {
         if isRecording {
             stopRecording()
@@ -1600,59 +2653,11 @@ class CameraManager: NSObject, ObservableObject {
         lifecycleObserversRegistered = false
         pendingPermissionRequest = nil
 
-        let session = multiCamSession
-        let sessionQueue = self.sessionQueue
-        sessionQueue.async {
-            session?.stopRunning()
-            self.currentZoomFactor = 1.0
-        }
+        clearActiveSession(clearPreviewViewRefs: true)
 
-        beautyVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
-        rearVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
-        photoFrameStore.clear()
         photoToastWorkItem?.cancel()
         photoToastWorkItem = nil
         photoToastMessage = nil
-        // Drop stale face/anchor/segmentation state so a restarted session does
-        // not reuse the previous camera's mask or landmarks.
-        videoProcessingQueue.async {
-            self.beautyFilterManager.resetFaceTracking()
-        }
-        frontPreviewLayer?.removeFromSuperlayer()
-        backPreviewLayer?.removeFromSuperlayer()
-        pipCameraPreviewLayer?.removeFromSuperlayer()
-        physicalFrontPreviewLayer?.removeFromSuperlayer()
-        beautyOverlayLayer?.removeFromSuperlayer()
-
-        // Turn off torch before releasing camera references
-        if let camera = physicalBackCamera, camera.hasTorch, camera.torchMode != .off {
-            do {
-                try camera.lockForConfiguration()
-                camera.torchMode = .off
-                camera.unlockForConfiguration()
-            } catch {
-                print("Failed to turn off torch: \(error)")
-            }
-        }
-
-        multiCamSession = nil
-        frontMovieOutput = nil
-        backMovieOutput = nil
-        frontInput = nil
-        backInput = nil
-        audioInput = nil
-        frontCamera = nil
-        backCamera = nil
-        physicalBackCamera = nil
-        frontPreviewLayer = nil
-        backPreviewLayer = nil
-        pipCameraPreviewLayer = nil
-        physicalFrontPreviewLayer = nil
-        beautyOverlayLayer = nil
-        beautyVideoDataOutput = nil
-        rearVideoDataOutput = nil
-        mainPreviewViewRef = nil
-        pipPreviewViewRef = nil
 
         // Reset recording/session state so a restart does not inherit stale values.
         isRecording = false
@@ -1668,11 +2673,9 @@ class CameraManager: NSObject, ObservableObject {
         backVideoURL = nil
         recordingStartTime = nil
         recordingShowWatermark = false
+        flashMode = .off
         isCameraConfigured = false
         isReady = false
-        isCapturingPhoto = false
-        photoFlash = false
-        flashEnabled = false
     }
 
     func formatDuration(_ seconds: Int) -> String {
@@ -1765,11 +2768,29 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         }
     }
 
-    /// Called when both front and back recordings are complete
+    /// Called when both front and back (or single) recordings are complete
     private func handleAllRecordingsCompleted() {
         let urls = completedRecordingURLs
         let currentSettings = settings
         let layout = recordingLayout
+
+        if recordingMode == .single {
+            guard let singleURL = urls.first(where: { $0.lastPathComponent.hasPrefix("single_") }) else {
+                isProcessing = false
+                return
+            }
+            isProcessing = true
+            processingProgress = 0
+            enqueueExport { [weak self] in
+                guard let self = self else { return }
+                defer {
+                    self.processingProgress = 1.0
+                    self.isProcessing = false
+                }
+                await self.runSingleRecordingPipeline(url: singleURL, settings: currentSettings)
+            }
+            return
+        }
 
         // Identify front and back URLs.
         // front_ = rear/main camera (no beauty). back_ = selfie camera (beauty/filter/background live on this one).
@@ -1963,6 +2984,169 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         }
     }
 
+    /// Single-camera post-recording flow: produce one finished video from the single raw clip.
+    /// 1. (Optional) transcribe audio for captions (Pro)
+    /// 2. (Optional) bake beauty/filter/background/captions via EffectBaker
+    /// 3. (Optional) burn watermark
+    /// 4. Crop to the selected aspect ratio (or export 9:16 + 16:9 when Pro dual-aspect is on) and save
+    private func runSingleRecordingPipeline(url rawURL: URL, settings currentSettings: RecordingSettings) async {
+        let snapshot = effectiveBeautySnapshot()
+        let pro = PurchaseManager.shared.isPro
+        let effectsOn = BeautyFilterManager.needsProcessing(snapshot)
+        let wantCaptions = captionsEnabled && pro
+        let cropTemplate = currentAspectRatio
+
+        final class Box {
+            var currentURL: URL
+            var outputs: [URL] = []
+            var captionSegments: [CaptionSegment] = []
+            var keptURLs: Set<URL> = []
+            var disposableURLs: Set<URL> = []
+            var captionLanguage: CaptionLanguage = .auto
+
+            init(currentURL: URL) {
+                self.currentURL = currentURL
+            }
+        }
+        let box = Box(currentURL: rawURL)
+        box.captionLanguage = captionLanguage
+
+        var stages: [() async -> Void] = []
+
+        if wantCaptions {
+            stages.append { [weak self] in
+                guard let self = self else { return }
+                do {
+                    box.captionSegments = try await CaptionManager.shared.transcribe(
+                        audioFileURL: box.currentURL, language: box.captionLanguage)
+                } catch {
+                    print("Caption transcribe failed: \(error.localizedDescription)")
+                    box.captionSegments = []
+                }
+            }
+        }
+
+        if effectsOn || wantCaptions {
+            stages.append { [weak self] in
+                guard let self = self else { return }
+                let segs = box.captionSegments
+                guard effectsOn || !segs.isEmpty else { return }
+                let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+                let bakedURL = documentsPath.appendingPathComponent("single_baked_\(timestamp).mp4")
+                do {
+                    _ = try await EffectBaker.bake(
+                        inputURL: box.currentURL,
+                        settings: snapshot,
+                        captions: segs,
+                        outputURL: bakedURL,
+                        progress: { [weak self] p in
+                            Task { @MainActor in self?.reportExportProgress(local: p) }
+                        }
+                    )
+                    box.disposableURLs.insert(box.currentURL)
+                    box.currentURL = bakedURL
+                    box.disposableURLs.insert(bakedURL)
+                } catch {
+                    print("Effect bake failed: \(error.localizedDescription)")
+                    try? FileManager.default.removeItem(at: bakedURL)
+                    Task { @MainActor in self.exportMessage = L10n.effectBakeFailed }
+                }
+            }
+        }
+
+        // Crop to the requested aspect ratio before watermarking so overlays are
+        // positioned against the final frame and never clipped by a later crop.
+        stages.append { [weak self] in
+            guard let self = self else { return }
+            if currentSettings.enableDualAspectRatio {
+                let processor = VideoProcessor()
+                do {
+                    let results = try await processor.processVideo(
+                        inputURL: box.currentURL,
+                        progressHandler: { [weak self] p in
+                            Task { @MainActor in self?.reportExportProgress(local: p) }
+                        }
+                    )
+                    box.disposableURLs.insert(box.currentURL)
+                    box.outputs = results
+                    for url in results { box.disposableURLs.insert(url) }
+                } catch {
+                    print("Single dual-aspect export failed, saving original: \(error.localizedDescription)")
+                    box.outputs = [box.currentURL]
+                }
+            } else if cropTemplate != .original {
+                let processor = VideoProcessor()
+                do {
+                    let cropped = try await processor.processVideo(
+                        inputURL: box.currentURL,
+                        aspectRatio: cropTemplate,
+                        progressHandler: { [weak self] p in
+                            Task { @MainActor in self?.reportExportProgress(local: p) }
+                        }
+                    )
+                    box.disposableURLs.insert(box.currentURL)
+                    box.outputs = [cropped]
+                    box.disposableURLs.insert(cropped)
+                } catch {
+                    print("Single aspect crop failed, saving original: \(error.localizedDescription)")
+                    box.outputs = [box.currentURL]
+                }
+            } else {
+                box.outputs = [box.currentURL]
+            }
+        }
+
+        if recordingShowWatermark {
+            stages.append { [weak self] in
+                guard let self = self else { return }
+                var watermarkedOutputs: [URL] = []
+                for url in box.outputs {
+                    do {
+                        let watermarked = try await self.applyWatermarkToVideo(
+                            inputURL: url,
+                            progressHandler: { [weak self] p in
+                                Task { @MainActor in self?.reportExportProgress(local: p) }
+                            }
+                        )
+                        box.disposableURLs.insert(url)
+                        box.disposableURLs.insert(watermarked)
+                        watermarkedOutputs.append(watermarked)
+                    } catch {
+                        print("Single watermark failed: \(error.localizedDescription)")
+                        watermarkedOutputs.append(url)
+                    }
+                }
+                box.outputs = watermarkedOutputs
+            }
+        }
+
+        stages.append { [weak self] in
+            guard let self = self else { return }
+            for url in box.outputs {
+                self.saveToAlbum(url: url)
+                box.keptURLs.insert(url)
+            }
+        }
+
+        let total = Double(max(stages.count, 1))
+        for (index, stage) in stages.enumerated() {
+            let base = Double(index) / total
+            let weight = 1.0 / total
+            exportProgressBase = base
+            exportProgressWeight = weight
+            await stage()
+            processingProgress = min(1.0, base + weight)
+        }
+
+        let fm = FileManager.default
+        var removable = box.disposableURLs
+        removable.subtract(box.keptURLs)
+        for url in removable where fm.fileExists(atPath: url.path) {
+            try? fm.removeItem(at: url)
+        }
+    }
+
     /// 单次编码合成成片：把主画面、人像、美颜/滤镜/抠像、字幕、水印一并烘进一个 AVAssetWriter 会话。
     /// 失败时回退到旧的「先烘/复用烘片 + VideoCompositor 多趟合成」，保证成片不丢。
     private func exportCompositeUnified(
@@ -2122,7 +3306,8 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
 
     /// Apply watermark to a video file
     private func applyWatermarkToVideo(inputURL: URL, progressHandler: @escaping (Double) -> Void) async throws -> URL {
-        let outputURL = FileManager.default.temporaryDirectory
+        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let outputURL = documentsPath
             .appendingPathComponent("watermarked_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(8)).mp4")
 
         do {
@@ -2233,10 +3418,14 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         let sourcePosition = connection.inputPorts.first(where: { $0.mediaType == .video })?.sourceDevicePosition ?? .unspecified
         if sourcePosition == .back {
             photoFrameStore.setRear(pixelBuffer)
-            return
         } else if sourcePosition == .front {
             photoFrameStore.setSelfie(pixelBuffer)
         } else {
+            return
+        }
+        // Dual mode: the main rear preview is hardware-rendered and never processed.
+        // Single mode: whichever lens is active goes through the beauty pipeline.
+        if !singleModeGate.isEnabled() && sourcePosition == .back {
             return
         }
 

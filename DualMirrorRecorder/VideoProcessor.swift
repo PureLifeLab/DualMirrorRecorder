@@ -76,6 +76,37 @@ class VideoProcessor {
         return outputURLs
     }
 
+    /// Crop a single video to one aspect ratio template (center crop).
+    func processVideo(
+        inputURL: URL,
+        aspectRatio template: AspectRatioTemplate,
+        progressHandler: @escaping (Double) -> Void
+    ) async throws -> URL {
+        guard let ratio = template.ratio else { return inputURL }
+        let asset = AVURLAsset(url: inputURL)
+
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ProcessingError.noVideoTrack
+        }
+
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let transform = try await videoTrack.load(.preferredTransform)
+        let correctedSize = appliedTransformSize(naturalSize, transform: transform)
+        let name = "single_" + template.rawValue.replacingOccurrences(of: ":", with: "x")
+        let config = AspectRatioConfig(name: name, width: ratio * 1000, height: 1000)
+
+        let outputURL = try await exportWithAspectRatio(
+            asset: asset,
+            videoTrack: videoTrack,
+            sourceSize: correctedSize,
+            transform: transform,
+            config: config,
+            progressHandler: progressHandler
+        )
+        progressHandler(1.0)
+        return outputURL
+    }
+
     // MARK: - Private
 
     private func exportWithAspectRatio(

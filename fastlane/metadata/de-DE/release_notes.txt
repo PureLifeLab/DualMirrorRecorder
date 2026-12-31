@@ -1,0 +1,4 @@
+· Neuer Einzelkamera-Modus: oben mit einem Tipp zwischen Dual- und Einzelkamera wechseln; Front- und Rückkamera nehmen jeweils allein Fotos oder Videos auf, Beauty, Filter und Hintergrundeffekte bleiben verfügbar
+· Rückkamera wechselt zwischen 0,5×, 1×, 2× und Tele (3×/5×, je nach Modell); zum Fokussieren tippen, Fokus und Belichtung sperren und Helligkeit per Schieber regeln
+· Blitz mit Aus, Automatisch und Ein
+· Neue Rasterlinien, Wasserwaage und Frontkamera-Spiegelschalter unter Einstellungen > Aufnahmehilfen

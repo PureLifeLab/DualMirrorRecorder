@@ -1,0 +1,40 @@
+DualView hilft dir, einmal aufzunehmen und sofort zu posten. Nimm mit Front- und Rückkamera gleichzeitig auf und erhalte sofort einen fertigen vertikalen 9:16-Zweier-Clip – Beauty, Hintergrund-Unschärfe und Untertitel werden beim Aufnehmen ins Video eingebrannt, sodass der Export direkt teilbar ist, ganz ohne Nachbearbeitung. Reaktionsvideos, Talking-Head und Live-Verkauf, Store-Reviews, Tutorials, Fitness-Vergleiche, Aufnahmen von innen und außen am Auto – alles in einer Aufnahme.
+
+Drei Dinge, die dir eine Systemkamera oder ein Collage-Editor nicht bietet:
+· Ein vertikales Zweier-Ergebnis, das die eingebaute Dual-Aufnahme nicht liefert – die System-Dual-Aufnahme fixiert das kleine Fenster und schneidet es im 9:16-Format ab. Hier exportieren Bild-in-Bild, Nebeneinander und Untereinander einen sofort postbaren vertikalen Clip, und das PiP-Fenster lässt sich überall hinziehen.
+· Beauty / Hintergrund-Unschärfe / Untertitel im fertigen Video, nicht nur in der Vorschau – was du siehst, ist was du speicherst; fertig mit dem Dreh, fertig mit dem Schnitt.
+· Zwei getrennte Spuren – Front und Rückkamera werden jeweils als eigene Datei gespeichert, sodass du sie unabhängig exportieren und bearbeiten kannst, statt ein flaches Bild zu erhalten.
+
+Alles inklusive:
+· Echte Dual-Kamera-Aufnahme – Front und Rückkamera laufen gleichzeitig und werden in Echtzeit zusammengesetzt
+· Drei professionelle Layouts – Bild-in-Bild, horizontal geteilt, vertikal geteilt
+· 4K Ultra HD – 4K / 2.7K / 1080P, bis zu 60 FPS
+· Beauty – hellt den Teint auf und mildert Linien leicht, ohne die natürliche Hautstruktur zu weichen; nur Frontkamera, komplett auf dem Gerät
+· 5 Filterstile – Original, Natural, Fresh, Cream, Film mit einem Tipp
+· Retusche auf dem Gerät – nur Lippenfarbe, positioniert über lokale Gesichtsmerkmale; nur die Lippen ändern sich
+· Hintergrund-Unschärfe (Pro) – Personensegmentierung auf dem Gerät, du bleibst scharf
+· Live-Untertitel – Sprache nach der Aufnahme auf dem Gerät transkribiert und ins Video eingebrannt, vollständig offline
+· Pro-Steuerung – Stabilisierung, Belichtungs- / Fokus- / Weißabgleich-Sperre
+· Flexibles Wasserzeichen – eigener Text + Live-Zeitstempel, 4 Positionen
+· Verschiebbares PiP – Fenster frei bewegen, Doppeltippen zum Einrasten in den Ecken
+· Läuft auch auf älteren iPhones – Dual-Aufnahme funktioniert ab iPhone XS und neuer, nicht nur auf den neuesten Flaggschiffen
+
+Pro-Freischaltung (Einmalkauf, für Bestandskunden kostenlos):
+· Unbegrenzte Aufnahmelänge (kostenlose Version auf 60 s begrenzt)
+· Alle Layouts ohne Einschränkung
+· 4K / 2.7K + 60 FPS + H.265
+· Beauty, Filter und Lippen-Retusche
+· Beauty, Hintergrund-Unschärfe und Untertitel ins exportierte Video eingebrannt
+· Hintergrund-Unschärfe (Pro)
+· Live-Untertitel auf dem Gerät ins Video eingebrannt
+· Aufnahme pausieren und fortsetzen
+· Ausgabe in zwei Seitenverhältnissen: 9:16 oder 16:9 (Pro)
+· Eigenes Wasserzeichen & App-Wasserzeichen entfernen
+· Alle Pro-Einstellungen (Stabilisierung / Belichtung / Fokus / WB-Sperre)
+· Export in Fotos + Teilen
+
+Versprechen zum Datenschutz:
+Läuft vollständig offline. Keine Datenerhebung, keine Werbung, keine SDKs von Drittanbietern, kein Backend. Dein Material bleibt auf deinem Gerät.
+
+Voraussetzungen:
+iPhone XS oder neuer, iOS 16.0+

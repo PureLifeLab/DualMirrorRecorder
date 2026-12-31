@@ -1,0 +1,40 @@
+DualView vous aide à filmer une seule fois et à publier immédiatement. Enregistrez avec les caméras avant et arrière en même temps et obtenez sur-le-champ un clip vertical 9:16 à deux plans prêt à l'emploi — beauté, flou d'arrière-plan et sous-titres sont intégrés à la vidéo pendant l'enregistrement, l'export est donc prêt à partager sans retouche. Vidéos réaction, face caméra et vente en direct, avis en magasin, tutoriels, comparaisons fitness, plans intérieur/extérieur de voiture — tout en une prise.
+
+Trois choses qu'une caméra système ou un éditeur de collage ne vous donnera pas :
+· Un résultat vertical à deux plans que la double capture intégrée ne sait pas produire — la double capture du système fixe la petite fenêtre et la recadre en 9:16. Ici, l'incrustation (PiP), côte à côte et haut/bas exportent tous un clip vertical prêt à publier, et la fenêtre PiP se déplace librement.
+· Beauté / flou d'arrière-plan / sous-titres intégrés au fichier, pas seulement à l'aperçu — ce que vous voyez est ce que vous enregistrez ; fini de filmer, fini de monter.
+· Deux pistes séparées — l'avant et l'arrière sont enregistrés dans des fichiers distincts, que vous pouvez exporter et traiter indépendamment au lieu d'obtenir une seule image aplatie.
+
+Tout est inclus :
+· Vraie double caméra — avant et arrière fonctionnent simultanément, composées en temps réel
+· Trois mises en page pro — incrustation (PiP), écran partagé horizontal, écran partagé vertical
+· 4K Ultra HD — 4K / 2.7K / 1080P, jusqu'à 60 images/s
+· Beauté du visage — teint éclairci et ridules légèrement atténuées, texture de peau préservée, sans flou sur tout le visage ; caméra avant seulement, 100 % sur l'appareil
+· 5 styles de filtres — Original, Naturel, Frais, Peau crémeuse, Film, en un geste
+· Retouche sur l'appareil — teinte des lèvres, calculée sur les points facaux locaux : seules les lèvres changent
+· Flou d'arrière-plan (Pro) — segmentation de la personne sur l'appareil : vous restez net
+· Sous-titres en direct — parole transcrite sur l'appareil après l'enregistrement et incrustée dans la vidéo, entièrement hors ligne
+· Contrôles pro — stabilisation, verrouillage exposition / mise au point / balance des blancs
+· Filigrane flexible — texte personnalisé + horodatage en direct, 4 positions
+· PiP déplaçable — déplacez la fenêtre librement, double-tapez pour l'aimanter aux coins
+· Compatible avec les iPhones plus anciens — la double capture fonctionne sur iPhone XS et plus récent, pas seulement sur les derniers modèles haut de gamme
+
+Déblocage Pro (achat unique, gratuit pour les acheteurs existants) :
+· Durée d'enregistrement illimitée (version gratuite limitée à 60 s)
+· Toutes les mises en page sans restriction
+· 4K / 2.7K + 60 ips + H.265
+· Beauté, filtres et retouche des lèvres
+· Beauté, flou d'arrière-plan et sous-titres intégrés au fichier exporté
+· Flou d'arrière-plan (Pro)
+· Sous-titres en direct incrustés dans la vidéo, sur l'appareil
+· Pause et reprise de l'enregistrement
+· Sortie en deux formats : 9:16 ou 16:9 (Pro)
+· Filigrane personnalisé et suppression du filigrane de l'app
+· Tous les réglages pro (stabilisation / exposition / mise au point / verrouillage BB)
+· Export vers Photos + partage
+
+Promesse de confidentialité :
+Fonctionne entièrement hors ligne. Aucune collecte de données, aucune publicité, aucun SDK tiers, aucun serveur. Vos images restent sur votre appareil.
+
+Configuration requise :
+iPhone XS ou plus récent, iOS 16.0+

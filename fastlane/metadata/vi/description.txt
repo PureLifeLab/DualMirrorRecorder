@@ -1,0 +1,40 @@
+Quay một lần, đăng ngay. Quay cùng lúc từ camera trước và camera sau, ra ngay clip dọc 9:16 hai góc nhìn — làm đẹp, làm mờ phông nền và phụ đề được ghi vào khung hình ngay lúc quay, xuất ra là bản hoàn chỉnh, không cần dựng lại. Video phản ứng, live bán hàng, review cửa hàng, hướng dẫn, so sánh tập luyện, quay trong và ngoài ô tô — đều gọn trong một lần quay.
+
+Ba điều mà camera mặc định hay app ghép cảnh không làm được:
+· Bản dọc hai góc nhìn mà tính năng quay kép của hệ thống không tạo ra — quay kép của hệ thống cố định cửa sổ nhỏ và khi cắt dọc sẽ mất nó. Ở đây Picture-in-Picture, chia màn hình ngang và chia màn hình dọc đều xuất ra clip dọc sẵn sàng đăng, và cửa sổ PiP có thể kéo đi bất cứ đâu.
+· Làm đẹp / làm mờ phông / phụ đề nằm trong chính file video, không chỉ trong bản xem trước — bạn thấy gì là lưu nấy, quay xong là xong.
+· Hai bản độc lập — camera trước và camera sau mỗi camera lưu riêng một file, để bạn xuất và chỉnh riêng từng góc thay vì chỉ có một hình đã trộn sẵn.
+
+Đầy đủ tính năng:
+· Quay thật hai camera — trước và sau chạy cùng lúc, ghép trực tiếp
+· Ba bố cục chuyên nghiệp — Picture-in-Picture, chia màn hình ngang, chia màn hình dọc
+· 4K Ultra HD — 4K / 2.7K / 1080P, tới 60FPS
+· Làm đẹp khuôn mặt — làm sáng và mờ nhẹ nếp nhăn, giữ chất da thật, không làm mờ cả mặt; chỉ camera trước, xử lý hoàn toàn trên máy
+· 5 kiểu bộ lọc — Nguyên bản, Tự nhiên, Tươi mát, Da kem, Phim cổ, chạm một lần áp dụng
+· Chỉnh màu môi trên máy — định vị theo đặc trưng khuôn mặt, chỉ đổi màu môi
+· Nền ảo — tách người trên máy làm mờ hậu cảnh, bạn vẫn sắc nét
+· Phụ đề trực tiếp — giọng nói được chuyển thành chữ trên máy sau khi quay và ghi vào video, hoàn toàn ngoại tuyến
+· Điều khiển chuyên nghiệp — ổn định video, khóa phơi sáng / tiêu cự / cân bằng trắng
+· Hình mờ linh hoạt — văn bản tự chỉnh + thời gian thực, 4 vị trí
+· PiP kéo thả — di chuyển cửa sổ tự do, chạm hai lần để ghim vào góc
+· Chạy cả trên iPhone cũ — quay kép hoạt động từ iPhone XS trở lên
+
+Mở khóa Pro (mua một lần, ai đã mua dùng tiếp miễn phí):
+· Không giới hạn thời gian quay (bản miễn phí giới hạn 60 giây)
+· Mở mọi bố cục không giới hạn
+· 4K / 2.7K + 60FPS + H.265
+· Làm đẹp, bộ lọc và chỉnh màu môi
+· Làm đẹp, làm mờ phông và phụ đề ghi vào file xuất
+· Nền ảo: làm mờ hậu cảnh
+· Phụ đề trực tiếp ghi vào video, xử lý trên máy
+· Tạm dừng & tiếp tục quay
+· Xuất hai tỷ lệ khung hình (9:16 + 16:9)
+· Hình mờ tùy chỉnh & gỡ hình mờ ứng dụng
+· Mọi cài đặt chuyên nghiệp (ổn định / phơi sáng / tiêu cự / cân bằng trắng)
+· Xuất vào Photos + chia sẻ
+
+Cam kết riêng tư:
+Chạy hoàn toàn ngoại tuyến. Không thu thập dữ liệu, không quảng cáo, không SDK bên thứ ba, không máy chủ. Video của bạn ở lại trong máy bạn.
+
+Yêu cầu:
+iPhone XS trở lên, iOS 16.0+

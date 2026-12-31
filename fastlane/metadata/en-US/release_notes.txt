@@ -1,0 +1,4 @@
+· New single-camera mode: switch between dual and single camera with one tap at the top; front and rear cameras each shoot photos or video, with beauty, filters and background effects still available
+· Rear cameras switch between 0.5×, 1×, 2× and telephoto (3×/5×, availability varies by model); tap to focus, lock focus and exposure, and slide to fine-tune brightness
+· Flash now offers off, auto and on
+· New grid lines, level and front-camera mirror toggle in Settings > Shooting Guides

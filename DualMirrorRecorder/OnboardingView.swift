@@ -455,7 +455,7 @@ private struct OnboardingPrimaryButtonStyle: ButtonStyle {
 /// 升级后展示一次的「本次更新」卡片。
 ///
 /// 视觉延续 `SplashView` / `OnboardingView` 的浅薰衣草品牌舞台，把本版变化一次讲清：
-/// 一页三段（美颜、语言、权限）+ 单个「知道了」按钮，不做翻页。
+/// 一页三段（单摄模式、拍照控件、构图辅助）+ 单个「知道了」按钮，不做翻页。
 /// 由 `RootView` 在启动画面淡出之后展示，展示期间 `splashActive` 仍为 true，
 /// 因此系统权限弹窗会等到卡片关闭后才出现。边距全部使用 leading/trailing，
 /// 阿拉伯语等 RTL 语种会自动镜像。
@@ -487,21 +487,21 @@ struct WhatsNewView: View {
         [
             Highlight(
                 id: 0,
-                symbol: "wand.and.stars",
-                title: L10n.whatsNewBeautyTitle,
-                body: L10n.whatsNewBeautyBody
+                symbol: "camera.viewfinder",
+                title: L10n.whatsNewSingleTitle,
+                body: L10n.whatsNewSingleBody
             ),
             Highlight(
                 id: 1,
-                symbol: "globe",
-                title: L10n.whatsNewLanguageTitle,
-                body: L10n.whatsNewLanguageBody
+                symbol: "camera.aperture",
+                title: L10n.whatsNewCameraTitle,
+                body: L10n.whatsNewCameraBody
             ),
             Highlight(
                 id: 2,
-                symbol: "lock.shield",
-                title: L10n.whatsNewPermissionTitle,
-                body: L10n.whatsNewPermissionBody
+                symbol: "grid",
+                title: L10n.whatsNewAssistTitle,
+                body: L10n.whatsNewAssistBody
             )
         ]
     }

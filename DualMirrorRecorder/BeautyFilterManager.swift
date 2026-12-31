@@ -4,6 +4,7 @@ import CoreImage.CIFilterBuiltins
 import AVFoundation
 import UIKit
 import Vision
+import ImageIO
 import os.log
 
 /// 视频美颜管理器 - iOS 16~18 全版本兼容
@@ -270,9 +271,13 @@ class BeautyFilterManager {
             /// 收到 0.62 后这类候选直接挡在采纳之外，宁回退固定比例少美白，
             /// 也不把遮罩顶进头发/灯带（用户报「头顶有光时光晕反复出现」）。
             static let scanRange: CGFloat = 0.62
-            /// 候选发际必须落在眉顶上方 (0.06, 0.75)·span：太近是反光碎发假触发，
-            /// 太远已经越过头顶。min 同时挡住「闭眼/阴影压暗皮肤」的误判。
-            static let minValidity: CGFloat = 0.06
+            /// 候选发际必须落在眉顶上方 (0.14, 0.75)·span：太近是眉上反光/额纹假触发，
+            /// 太远已经越过头顶。0.06 档（build 37）放进了「发际阴影带下缘」的候选：
+            /// 真机两帧实测采纳值都停在 0.23·span（真发际 0.44~0.52·span），额头大片
+            /// 真皮肤常年拿不到提亮，暗光下呈灰斑。提到 0.14 后这类候选直接拒收，
+            /// 椭圆顶贴回真发际（.tmp/face 探针：pip1 椭圆顶 td252→229、pip2 241→212，
+            /// 眉上带提亮 +7.6→+16.4 / +7.9→+17.2，发缘暗像素带提亮保持 +0.0）。
+            static let minValidity: CGFloat = 0.14
             /// 参考带暖度（R−B）低于 0.06 时暖判据不可用（冷光场景皮肤也偏中性），
             /// 只靠纹理判据。
             static let warmRefFloor: Double = 0.06
@@ -282,6 +287,13 @@ class BeautyFilterManager {
             /// 纹理判据：行内亮度 std > max(6.0/255, 参考 std×2.2) 连续 3 行（碎发/乱发）。
             static let stdFloor: Double = 6.0
             static let stdScale: Double = 2.2
+            /// std 判据的暗度门槛：触发行亮度须比参考带中位暗 `max(0.10, 0.30·refLuma)`
+            /// 才算「真碎发/发际阴影」。没有它，明亮暖色皮肤上的额纹（std 爆但并不比
+            /// 参考带暗）会被当发际——暗帧模拟实测在眉上 0.04·span 触发，距旧
+            /// minValidity 0.06 窗口一线之隔，是间歇性灰斑的第二路径（.tmp/face：
+            /// pip1 带0 触发行 luma 175 vs 参考 172、pip2 174 vs 176）。
+            static let darkFloorBase: Double = 0.10
+            static let darkFloorScale: Double = 0.30
             /// 触发去抖行数。
             static let debounceRows = 3
             /// 采纳后向图像下方（CI +y）让 0.04·span 余量：美白起点略低于实测发际，
@@ -290,9 +302,10 @@ class BeautyFilterManager {
         }
 
         /// 在检测尺度 RGBA8 缓冲（sRGB gamma 字节，行 0 = 图顶，原点 (0,0)）上扫描发际线。
-        /// 双判据：暖度塌（R−B 相对参考带骤降，暖场景）或行内亮度 std 爆（冷光/碎发），
-        /// 连续 `debounceRows` 行触发；三条竖带独立扫描后取 CI 最小（= 图像里最低）的
-        /// 发际为采纳值 —— 宁少美白不碰头发（实测挡住了反光碎发的假早触发）。
+        /// 双判据：暖度塌（R−B 相对参考带骤降，暖场景）或行内亮度 std 爆**且**明显暗于
+        /// 参考带（冷光/碎发），连续 `debounceRows` 行触发；三条竖带独立扫描后取中位数
+        /// 采纳 —— 旧版取 CI 最小会把椭圆顶系统性钉在最早触发的单带上（实测停在发际
+        /// 阴影带下缘 0.23·span，真发际 0.44~0.52·span），额头常年欠提亮，暗光下呈灰斑。
         /// 返回 CI 向上坐标（det 局部坐标，含 margin 余量）；全部带未触发/越界返回 nil，
         /// 调用方回退 `foreheadRatio` 固定比例。
         static func detectHairlineY(px: [UInt8], detW: Int, detH: Int,
@@ -301,8 +314,8 @@ class BeautyFilterManager {
             guard detW > 4, detH > 8, px.count >= detW * detH * 4 else { return nil }
             guard faceWidthDet > 0, spanDet > 0 else { return nil }
 
-            // 一行竖带的 (暖度 R−B, 亮度 std)
-            func rowStats(row: Int, x0: Int, x1: Int) -> (warm: Double, std: Double) {
+            // 一行竖带的 (亮度均值, 暖度 R−B, 亮度 std)
+            func rowStats(row: Int, x0: Int, x1: Int) -> (luma: Double, warm: Double, std: Double) {
                 var ls: [Double] = [], wa = 0.0
                 for x in x0...x1 {
                     let i = (row * detW + x) * 4
@@ -311,7 +324,7 @@ class BeautyFilterManager {
                 }
                 let m = ls.reduce(0, +) / Double(ls.count)
                 let varr = ls.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(ls.count)
-                return (wa / Double(ls.count), varr.squareRoot())
+                return (m, wa / Double(ls.count), varr.squareRoot())
             }
 
             func scanStrip(cx: CGFloat, half: CGFloat) -> Double? {
@@ -324,26 +337,29 @@ class BeautyFilterManager {
                 let refLoRow = Int((Double(detH) - Double(browTopDet + spanDet * HairlineScan.refBandBottom)).rounded())
                 let refHi = min(detH - 1, refHiRow), refLo = max(0, refLoRow)
                 guard refHi > refLo, refHi - refLo >= 1 else { return nil }
-                var refWarm: [Double] = [], refStd: [Double] = []
+                var refLuma: [Double] = [], refWarm: [Double] = [], refStd: [Double] = []
                 for row in refLo...refHi {
                     let s = rowStats(row: row, x0: x0, x1: x1)
-                    refWarm.append(s.warm); refStd.append(s.std)
+                    refLuma.append(s.luma); refWarm.append(s.warm); refStd.append(s.std)
                 }
                 func median(_ v: [Double]) -> Double {
                     let s = v.sorted()
                     return s[s.count / 2]
                 }
+                let refL = median(refLuma)
                 let refW = median(refWarm), refS = median(refStd)
                 let warmOK = refW >= HairlineScan.warmRefFloor
                 let thrWarm = max(HairlineScan.warmFloor, refW * HairlineScan.warmScale)
                 let thrStd = max(HairlineScan.stdFloor, refS * HairlineScan.stdScale)
+                // std 触发还须明显暗于参考带：明亮额纹（std 爆、亮度不降）不再当发际。
+                let darkFloor = refL - max(HairlineScan.darkFloorBase, refL * HairlineScan.darkFloorScale)
                 var warmRun = 0, stdRun = 0
                 var row = startRow
                 let minRow = max(0, startRow - Int(spanDet * HairlineScan.scanRange))
                 while row >= minRow {
                     let s = rowStats(row: row, x0: x0, x1: x1)
                     if warmOK && s.warm < thrWarm { warmRun += 1 } else { warmRun = 0 }
-                    if s.std > thrStd { stdRun += 1 } else { stdRun = 0 }
+                    if s.std > thrStd && s.luma < darkFloor { stdRun += 1 } else { stdRun = 0 }
                     if warmRun >= HairlineScan.debounceRows || stdRun >= HairlineScan.debounceRows {
                         return Double(detH - (row + 2))   // 触发带顶端（更靠头发一侧）
                     }
@@ -362,8 +378,11 @@ class BeautyFilterManager {
                     }
                 }
             }
-            guard let lowest = candidates.min() else { return nil }
-            return lowest + spanDet * HairlineScan.marginRatio
+            guard !candidates.isEmpty else { return nil }
+            // 三带中位数（与 .tmp/face 探针验证行为一致，偶数取排序中位元素），
+            // 单带的假早/假晚触发不再主导采纳值。
+            let picked = candidates.sorted()[candidates.count / 2]
+            return picked + spanDet * HairlineScan.marginRatio
         }
 
         // MARK: 椭圆门控
@@ -1338,8 +1357,15 @@ class BeautyFilterManager {
     ///    避免嘴唇被一起提亮成死人色。**不要再加回全局降饱和**：宿主机实测它只会让肤色和唇色一起发灰。
     /// ⑤ 遮罩必须把眉毛也挖洞（Vision leftEyebrow/rightEyebrow）：max-lift 分不清暗皱纹与暗眉毛，
     ///    眉毛被抬平 = 脸发灰。宿主机实测加了眉洞后眉毛对比保留从 85.5% 回到 91.0%。
-    private func applyVideoBeauty(to image: CIImage, intensity: Float, skipFaceDetection: Bool = false) -> CIImage {
-        guard intensity > 0.01 else { return image }
+    private func applyVideoBeauty(to rawInput: CIImage, intensity: Float, skipFaceDetection: Bool = false) -> CIImage {
+        guard intensity > 0.01 else { return rawInput }
+
+        // 真机（iPhone 15 Pro Max / iOS 26）实测：CIToneCurve 吃带相机色彩标签的 CIImage 时
+        // 亮部被钳平成 146/255 灰场（全脸映射 = 每通道 min(预期曲线, 0.573)，R−G 塌陷 = 用户看到的
+        // 灰色穹顶）；同一滤镜同参数吃合成渐变完全正常，宿主探针复刻不复现。
+        // 修复：入口先把相机帧物化成 sRGB CGImage 再重建 CIImage，让设备链路输入与
+        // 宿主标定、单测的路径完全一致；物化失败退回原始 CIImage。
+        let image = materializeToSRGB(rawInput) ?? rawInput
 
         let extent = image.extent
 
@@ -1507,7 +1533,81 @@ class BeautyFilterManager {
             kCIInputMaskImageKey: masks.faceMask   // 白色=脸部（美颜），黑色=非脸部（原图）
         ]).cropped(to: extent)
 
+        dumpBeautyDebugStages(input: image, rawInput: rawInput, lightened: lightened, toned: toned,
+                              derinkled: derinkled, satRestored: satRestored, final: result, masks: masks,
+                              intensity: intensity, lift: lift, sigma: sigma)
         return result
+    }
+
+    /// 相机帧物化：渲染成 sRGB BGRA CGImage 后重建 CIImage，剥掉相机 buffer 的色彩标签。
+    private func materializeToSRGB(_ image: CIImage) -> CIImage? {
+        guard let cg = createCGImage(from: image) else { return nil }
+        return CIImage(cgImage: cg)
+    }
+
+    /// 调试转储（光晕排查）：启动参数带 `-beautyDebugDump 1` 时每 90 帧把美颜链各阶段
+    /// 渲染成 PNG 写进 Documents/beauty_debug/set_NNNN/，只保留最近 4 组。
+    /// 宿主探针在关美颜静帧上六种变体均无法复现 R−G 塌陷，必须拿真机同一帧做逐阶段二分。
+    private var debugDumpCounter = 0
+    private func dumpBeautyDebugStages(input: CIImage, rawInput: CIImage, lightened: CIImage, toned: CIImage,
+                                       derinkled: CIImage, satRestored: CIImage, final: CIImage,
+                                       masks: (faceMask: CIImage, skinMask: CIImage, toneMask: CIImage,
+                                               underEyeGate: CIImage?, cheekGate: CIImage?),
+                                       intensity: Float, lift: CGFloat, sigma: CGFloat) {
+        guard UserDefaults.standard.bool(forKey: "beautyDebugDump") else { return }
+        debugDumpCounter += 1
+        guard debugDumpCounter % 90 == 0, ciContext != nil else { return }
+        // 合成诊断：横 0→1 灰度渐变直接过同一条美白曲线，
+        // 渲出来就是这条曲线在真机上的实际 I/O 映射（缓变=曲线被拉平）
+        let extent = input.extent
+        let gradient = CIFilter(name: "CILinearGradient", parameters: [
+            "inputPoint0": CIVector(x: extent.minX, y: extent.minY),
+            "inputPoint1": CIVector(x: extent.maxX, y: extent.minY),
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0),
+            "inputColor1": CIColor(red: 1, green: 1, blue: 1)
+        ])?.outputImage?.cropped(to: extent) ?? input
+        let synCurved = gradient.applyingFilter("CIToneCurve",
+                                                parameters: BeautyGeometry.toneCurvePoints(lift: lift))
+            .cropped(to: extent)
+        // 根因对照：原始相机帧（未物化）直接过同一条曲线。修复生效后应仍呈灰色钳平，
+        // 而 08_lightened（物化后的链路）恢复色彩——两者并排即根因证据。
+        let rawCurved = rawInput.applyingFilter("CIToneCurve",
+                                                parameters: BeautyGeometry.toneCurvePoints(lift: lift))
+            .cropped(to: rawInput.extent)
+        let stages: [(String, CIImage)] = [
+            ("00_input", input), ("01_tonemask", masks.toneMask), ("02_toned", toned),
+            ("03_derinkled", derinkled), ("04_satrestored", satRestored), ("05_final", final),
+            ("06_facemask", masks.faceMask), ("07_skinmask", masks.skinMask),
+            ("08_lightened", lightened), ("09_syn_gradient", gradient), ("10_syn_curved", synCurved),
+            ("11_raw_input", rawInput), ("13_raw_curved", rawCurved)
+        ]
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let setURL = docs.appendingPathComponent("beauty_debug/set_\(debugDumpCounter / 90)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: setURL, withIntermediateDirectories: true)
+        for (name, ciImage) in stages {
+            guard let cg = createCGImage(from: ciImage) else { continue }
+            let url = setURL.appendingPathComponent("\(name).png")
+            if let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, cg, nil)
+                CGImageDestinationFinalize(dest)
+            }
+        }
+        let rawProps = rawInput.properties
+            .map { "\(String(describing: $0.key))=\($0.value)" }
+            .sorted()
+            .joined(separator: " | ")
+        let meta = "intensity=\(intensity) lift=\(lift) sigma=\(sigma) " +
+            "faceLuma=\(lastSampledFaceLuma) faceRect=\(smoothedFaceRect) faces=\(trackedFaces.count)\n" +
+            "rawInputProps=\(rawProps)"
+        try? meta.write(to: setURL.appendingPathComponent("meta.txt"), atomically: true, encoding: .utf8)
+        let keep = 4
+        if let sets = try? FileManager.default.contentsOfDirectory(
+            at: docs.appendingPathComponent("beauty_debug", isDirectory: true),
+            includingPropertiesForKeys: nil).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            for old in sets.dropLast(keep) {
+                try? FileManager.default.removeItem(at: old)
+            }
+        }
     }
 
     // MARK: - Face Detection (CIDetector fallback)

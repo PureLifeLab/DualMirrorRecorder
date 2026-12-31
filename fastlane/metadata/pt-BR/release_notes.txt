@@ -1,0 +1,4 @@
+· Novo modo câmera única: alterne entre câmera dupla e única com um toque no topo; as câmeras frontal e traseira gravam fotos ou vídeos separadamente, mantendo beleza, filtros e efeitos de fundo
+· A câmera traseira alterna entre 0,5×, 1×, 2× e teleobjetiva (3×/5×, conforme o modelo); toque para focar, bloqueie foco e exposição e deslize para ajustar o brilho
+· Flash com desligado, automático e ligado
+· Novas linhas de grade, nível e opção de espelhar câmera frontal em Ajustes > Guias de captura

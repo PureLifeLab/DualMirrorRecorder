@@ -9,18 +9,21 @@ struct CameraPreviewWrapper: View, Equatable {
     var body: some View {
         DualCameraPreviewView(
             cameraManager: cameraManager,
-            layout: cameraManager.currentLayout
+            layout: cameraManager.currentLayout,
+            captureMode: cameraManager.captureMode
         )
     }
 
     static func == (lhs: CameraPreviewWrapper, rhs: CameraPreviewWrapper) -> Bool {
         lhs.cameraManager.currentLayout == rhs.cameraManager.currentLayout
+            && lhs.cameraManager.captureMode == rhs.cameraManager.captureMode
     }
 }
 
 struct DualCameraPreviewView: UIViewRepresentable {
     var cameraManager: CameraManager
     var layout: RecordingLayout
+    var captureMode: CaptureMode
 
     func makeUIView(context: Context) -> DualPreviewContainer {
         let container = DualPreviewContainer()
@@ -40,7 +43,7 @@ struct DualCameraPreviewView: UIViewRepresentable {
     func updateUIView(_ uiView: DualPreviewContainer, context: Context) {
         // Keep preview view refs current (also restores after cleanUp)
         cameraManager.preparePreviewViews(main: uiView.mainPreview, pip: uiView.pipPreview)
-        uiView.updateLayout(layout: layout)
+        uiView.updateLayout(layout: layout, isSingleMode: captureMode == .single)
         cameraManager.updatePreviewFrames(
             mainPreviewView: uiView.mainPreview,
             pipPreviewView: uiView.pipPreview
@@ -54,6 +57,7 @@ class DualPreviewContainer: UIView {
     weak var cameraManager: CameraManager?
 
     private var currentLayout: RecordingLayout = .pictureInPicture
+    private var isSingleMode = false
     private var pipCorner: PiPCorner = .topRight
     private let focusIndicator = UIView()
     private let watermarkLayer = CATextLayer()
@@ -149,22 +153,33 @@ class DualPreviewContainer: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        updateLayout(layout: currentLayout)
+        updateLayout(layout: currentLayout, isSingleMode: isSingleMode)
     }
 
-    func updateLayout(layout: RecordingLayout) {
+    func updateLayout(layout: RecordingLayout, isSingleMode: Bool = false) {
         currentLayout = layout
+        self.isSingleMode = isSingleMode
 
-        switch layout {
-        case .pictureInPicture:
-            layoutPictureInPicture()
-        case .splitScreen:
-            layoutSplitScreen()
-        case .splitScreenVertical:
-            layoutSplitScreenVertical()
+        if isSingleMode {
+            layoutSingleCamera()
+        } else {
+            switch layout {
+            case .pictureInPicture:
+                layoutPictureInPicture()
+            case .splitScreen:
+                layoutSplitScreen()
+            case .splitScreenVertical:
+                layoutSplitScreenVertical()
+            }
         }
 
         updateWatermark()
+    }
+
+    private func layoutSingleCamera() {
+        mainPreview.frame = bounds
+        mainPreview.layer.cornerRadius = 0
+        pipPreview.isHidden = true
     }
 
     // MARK: - Watermark
@@ -391,7 +406,7 @@ class DualPreviewContainer: UIView {
     }
 
     @objc private func handlePiPPan(_ gesture: UIPanGestureRecognizer) {
-        guard currentLayout == .pictureInPicture else { return }
+        guard !isSingleMode, currentLayout == .pictureInPicture else { return }
 
         let translation = gesture.translation(in: self)
 
@@ -410,6 +425,7 @@ class DualPreviewContainer: UIView {
     }
 
     @objc private func handlePiPTap(_ gesture: UITapGestureRecognizer) {
+        guard !isSingleMode else { return }
         cycleCorner()
     }
 

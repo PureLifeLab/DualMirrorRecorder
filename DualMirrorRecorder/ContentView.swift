@@ -5,6 +5,7 @@ import os.log
 
 struct ContentView: View {
     @StateObject private var cameraManager = CameraManager()
+    @StateObject private var levelDetector = LevelDetector()
     @ObservedObject private var purchaseManager = PurchaseManager.shared
     @State private var showSettings = false
     @State private var showGallery = false
@@ -38,6 +39,9 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            if cameraManager.showLevel {
+                levelDetector.start()
+            }
 #if DEBUG
             // 仅用于模拟器/UI 测试截图：不触发真实相机即可预览控制层与相册。
             let args = ProcessInfo.processInfo.arguments
@@ -83,7 +87,15 @@ struct ContentView: View {
             requestPermissions()
         }
         .onDisappear {
+            levelDetector.stop()
             cameraManager.cleanUp()
+        }
+        .onChange(of: cameraManager.showLevel) { show in
+            if show {
+                levelDetector.start()
+            } else {
+                levelDetector.stop()
+            }
         }
         .onChange(of: cameraManager.freeLimitReached) { reached in
             if reached && !purchaseManager.isPro {
@@ -164,6 +176,16 @@ struct ContentView: View {
                 .equatable()
                 .edgesIgnoringSafeArea(.all)
 
+            if cameraManager.showGridLines {
+                GridOverlay()
+                    .ignoresSafeArea()
+            }
+
+            if cameraManager.showLevel {
+                LevelOverlay(rollDegrees: levelDetector.rollDegrees)
+                    .ignoresSafeArea()
+            }
+
             // Error overlay
             if let error = cameraManager.cameraError {
                 errorOverlay(error)
@@ -171,6 +193,9 @@ struct ContentView: View {
 
             // Controls overlay
             controlsOverlay
+
+            // Exposure compensation slider (shown after tapping to focus)
+            exposureControlOverlay
 
             // Countdown overlay
             if cameraManager.isCountingDown {
@@ -278,32 +303,74 @@ struct ContentView: View {
         // it. The album entry lives in the bottom-left thumbnail and flash moved
         // down into the bottom control cluster (mirrored against the photo button),
         // leaving settings / layout alone up here.
-        HStack(alignment: .top, spacing: 12) {
-            ControlButton(title: L10n.settings, systemImage: "gearshape.fill", action: { showSettings = true })
-                .disabled(cameraManager.isRecording)
+        ZStack(alignment: .top) {
+            HStack(alignment: .top, spacing: 12) {
+                ControlButton(title: L10n.settings, systemImage: "gearshape.fill", action: { showSettings = true })
+                    .disabled(cameraManager.isRecording)
 
-            // Layout switch (Pro)
-            ControlButton(
-                title: L10n.layout,
-                systemImage: layoutIconName,
-                showsLockBadge: !purchaseManager.isPro,
-                action: {
-                    // Free version is restricted to PiP. Gate on purchase status,
-                    // not on the current layout — the old condition let a lapsed
-                    // Pro user keep switching between split layouts for free.
-                    if !purchaseManager.isPro {
-                        showPaywall = true
-                    } else {
-                        cameraManager.switchLayout()
-                    }
+                if cameraManager.captureMode == .dual {
+                    // Layout switch (Pro)
+                    ControlButton(
+                        title: L10n.layout,
+                        systemImage: layoutIconName,
+                        showsLockBadge: !purchaseManager.isPro,
+                        action: {
+                            // Free version is restricted to PiP. Gate on purchase status,
+                            // not on the current layout — the old condition let a lapsed
+                            // Pro user keep switching between split layouts for free.
+                            if !purchaseManager.isPro {
+                                showPaywall = true
+                            } else {
+                                cameraManager.switchLayout()
+                            }
+                        }
+                    )
+                    .disabled(cameraManager.isRecording)
                 }
-            )
-            .disabled(cameraManager.isRecording)
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+
+            if cameraManager.supportsMultiCam {
+                captureModeSwitch
+            }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.top, 8)
+    }
+
+    /// Top-bar segmented switch between dual-camera and single-camera capture.
+    private var captureModeSwitch: some View {
+        let isDisabled = !cameraManager.canSwitchCaptureMode
+        return HStack(spacing: 0) {
+            captureModeSegment(.dual)
+            captureModeSegment(.single)
+        }
+        .padding(3)
+        .background(Color.black.opacity(0.5))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(Color.white.opacity(0.25), lineWidth: 1)
+        )
+        .opacity(isDisabled ? 0.5 : 1)
+        .disabled(isDisabled)
+        .padding(.top, 4)
+    }
+
+    private func captureModeSegment(_ mode: CaptureMode) -> some View {
+        let isSelected = cameraManager.captureMode == mode
+        return Button(action: { cameraManager.setCaptureMode(mode) }) {
+            Text(mode.displayName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isSelected ? .black : .white)
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(isSelected ? Color.white : Color.clear)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Bottom Controls
@@ -311,6 +378,13 @@ struct ContentView: View {
     /// 拍照按钮在倒计时 / 后处理 / 相机未就绪时不可用。
     private var isPhotoDisabled: Bool {
         cameraManager.isCountingDown || cameraManager.isProcessing || !cameraManager.isCameraConfigured
+    }
+
+    private var isSwapDisabled: Bool {
+        cameraManager.isRecording
+            || cameraManager.isProcessing
+            || cameraManager.isCountingDown
+            || cameraManager.isCapturingPhoto
     }
 
     private var bottomControls: some View {
@@ -341,6 +415,10 @@ struct ContentView: View {
                 .cornerRadius(20)
             }
 
+            if cameraManager.shouldShowSingleLensSelector {
+                singleLensSelector
+            }
+
             // Bottom row — five slots mirrored around the record button:
             //   album thumb (58) · flash (44) · REC (76, dead-center) · photo (44) · swap (58)
             // Slots are laid out in a single HStack with four equal Spacers, so
@@ -358,11 +436,13 @@ struct ContentView: View {
 
                 ControlButton(
                     title: L10n.flash,
-                    systemImage: cameraManager.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
-                    isActive: cameraManager.flashEnabled,
+                    systemImage: cameraManager.flashMode.iconName,
+                    isActive: cameraManager.flashMode.isActive,
                     action: { cameraManager.toggleFlash() }
                 )
                 .frame(width: 44)
+                .disabled(!cameraManager.canUseFlash)
+                .opacity(cameraManager.canUseFlash ? 1 : 0.4)
 
                 Spacer(minLength: 0)
 
@@ -447,11 +527,90 @@ struct ContentView: View {
                     action: { cameraManager.swapCameraPositions() }
                 )
                 .frame(width: 58)
-                .disabled(cameraManager.isRecording)
+                .disabled(isSwapDisabled)
+                .opacity(isSwapDisabled ? 0.5 : 1)
             }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 20)
+    }
+
+    private var singleLensSelector: some View {
+        let isDisabled = !cameraManager.canSwitchSingleLens
+        return HStack(spacing: 6) {
+            ForEach(cameraManager.availableSingleLenses, id: \.self) { lens in
+                let selected = cameraManager.singleLens == lens
+                Button(action: { cameraManager.selectSingleLens(lens) }) {
+                    Text(cameraManager.singleLensLabel(lens))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(selected ? .black : .white)
+                        .frame(width: 38, height: 38)
+                        .background(selected ? Color.yellow : Color.black.opacity(0.55))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Color.black.opacity(0.35))
+        .clipShape(Capsule())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.5 : 1)
+    }
+
+    // MARK: - Exposure Control Overlay
+
+    private var exposureControlOverlay: some View {
+        Group {
+            if cameraManager.showExposureControl && cameraManager.isCameraConfigured {
+                VStack(spacing: 10) {
+                    Button(action: { cameraManager.toggleFocusExposureLock() }) {
+                        Image(systemName: cameraManager.isFocusExposureLocked ? "lock.fill" : "lock.open")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(cameraManager.isFocusExposureLocked ? .yellow : .white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(L10n.lockExposure))
+
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 14))
+                        .foregroundColor(.white)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(cameraManager.exposureBias) },
+                            set: { cameraManager.setExposureBias(Float($0)) }
+                        ),
+                        in: -2...2,
+                        step: 0.1
+                    )
+                    .frame(width: 130)
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 28, height: 130)
+                    .tint(.yellow)
+
+                    Text(String(format: "%+.1f", cameraManager.exposureBias))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white)
+                        .frame(width: 36)
+                }
+                .padding(.vertical, 12)
+                .padding(.horizontal, 8)
+                .background(Color.black.opacity(0.55))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18)
+                        .stroke(Color.white.opacity(0.2), lineWidth: 1)
+                )
+                .padding(.trailing, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: cameraManager.showExposureControl)
     }
 
     // MARK: - Countdown Overlay

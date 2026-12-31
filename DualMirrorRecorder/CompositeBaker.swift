@@ -992,6 +992,66 @@ enum PhotoComposer {
             composite, from: CGRect(x: 0, y: 0, width: width, height: height)
         ) else { return nil }
 
+        return finishImage(flat: flat, canvas: canvas, watermark: watermark, showBranding: showBranding)
+    }
+
+    /// Render a single-camera photo: optional effects + optional aspect-ratio crop + overlays.
+    /// 应在 videoProcessingQueue 上调用，避免与实时美颜管线并发访问同一个 BeautyFilterManager。
+    static func renderSinglePhoto(
+        source: CVPixelBuffer,
+        cropTemplate: AspectRatioTemplate,
+        applyEffects: Bool,
+        beautySettings: BeautyFilterManager.Settings,
+        beauty: BeautyFilterManager,
+        watermark: CompositeBaker.Watermark?,
+        showBranding: Bool
+    ) -> CGImage? {
+        var image = normalized(source)
+        if applyEffects {
+            let previous = beauty.currentSettings()
+            image = beauty.processImageForExport(image, settings: beautySettings)
+            beauty.updateSettings(previous)
+        }
+
+        let extent = image.extent
+        let sourceSize = extent.size
+        guard sourceSize.width >= 1, sourceSize.height >= 1 else { return nil }
+
+        if cropTemplate != .original {
+            let rect = cropTemplate.cropRect(for: sourceSize)
+            guard rect.width >= 1, rect.height >= 1 else { return nil }
+            let ciRect = CGRect(
+                x: extent.minX + rect.minX,
+                y: extent.minY + (extent.height - rect.maxY),
+                width: rect.width,
+                height: rect.height
+            )
+            image = image.cropped(to: ciRect)
+            image = image.transformed(by: CGAffineTransform(translationX: -ciRect.origin.x, y: -ciRect.origin.y))
+        } else if extent.origin != .zero {
+            image = image.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+        }
+
+        let outExtent = image.extent
+        let width = max(1, Int(outExtent.width.rounded()))
+        let height = max(1, Int(outExtent.height.rounded()))
+        guard let flat = renderContext.createCGImage(
+            image, from: CGRect(x: 0, y: 0, width: width, height: height)
+        ) else { return nil }
+
+        let canvas = CGSize(width: width, height: height)
+        return finishImage(flat: flat, canvas: canvas, watermark: watermark, showBranding: showBranding)
+    }
+
+    /// Draw the rendered frame into a CGContext and overlay watermark / free branding.
+    private static func finishImage(
+        flat: CGImage,
+        canvas: CGSize,
+        watermark: CompositeBaker.Watermark?,
+        showBranding: Bool
+    ) -> CGImage? {
+        let width = Int(canvas.width.rounded())
+        let height = Int(canvas.height.rounded())
         guard let ctx = CGContext(
             data: nil,
             width: width,

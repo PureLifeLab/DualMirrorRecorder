@@ -23,6 +23,9 @@ struct RecordingSettingsView: View {
     @State private var localWatermarkText: String = ""
     @State private var localShowTimeWatermark: Bool = false
     @State private var localWatermarkPosition: WatermarkPosition = .bottomRight
+    @State private var localShowGridLines: Bool = false
+    @State private var localShowLevel: Bool = false
+    @State private var localMirrorFrontCamera: Bool = true
 
     var body: some View {
         NavigationView {
@@ -32,8 +35,13 @@ struct RecordingSettingsView: View {
                 watermarkSection
                 videoSection
                 audioSection
+                captureAssistSection
                 cameraControlSection
-                videoOutputSection
+                if cameraManager.captureMode == .dual {
+                    videoOutputSection
+                } else {
+                    singleOutputSection
+                }
                 processingSection
                 aboutSection
             }
@@ -82,6 +90,9 @@ struct RecordingSettingsView: View {
         localWatermarkText = cameraManager.watermarkText
         localShowTimeWatermark = cameraManager.showTimeWatermark
         localWatermarkPosition = cameraManager.watermarkPosition
+        localShowGridLines = cameraManager.showGridLines
+        localShowLevel = cameraManager.showLevel
+        localMirrorFrontCamera = cameraManager.mirrorFrontCamera
     }
 
     // Apply local changes to CameraManager when done
@@ -100,6 +111,16 @@ struct RecordingSettingsView: View {
         cameraManager.watermarkText = localWatermarkText
         cameraManager.showTimeWatermark = localShowTimeWatermark
         cameraManager.watermarkPosition = localWatermarkPosition
+
+        let mirrorChanged = cameraManager.mirrorFrontCamera != localMirrorFrontCamera
+        cameraManager.showGridLines = localShowGridLines
+        cameraManager.showLevel = localShowLevel
+        cameraManager.mirrorFrontCamera = localMirrorFrontCamera
+        cameraManager.saveCaptureAssistSettings()
+        if mirrorChanged {
+            cameraManager.applyMirrorSettingsToActiveSession()
+        }
+
         cameraManager.syncBeautySettings()
         cameraManager.applySettings()
         cameraManager.notifySettingsChanged()
@@ -568,6 +589,20 @@ struct RecordingSettingsView: View {
         }
     }
 
+    // MARK: - Capture Assist Section
+
+    private var captureAssistSection: some View {
+        Section {
+            Toggle(L10n.gridLines, isOn: $localShowGridLines)
+            Toggle(L10n.level, isOn: $localShowLevel)
+            Toggle(L10n.mirrorFrontCamera, isOn: $localMirrorFrontCamera)
+        } header: {
+            Label(L10n.captureAssist, systemImage: "square.grid.3x3")
+        } footer: {
+            Text(L10n.captureAssistFooter)
+        }
+    }
+
     // MARK: - Camera Control Section
 
     private var cameraControlSection: some View {
@@ -649,6 +684,16 @@ struct RecordingSettingsView: View {
             Label(L10n.videoOutput, systemImage: "film.stack")
         } footer: {
             Text(L10n.videoOutputFooter)
+        }
+    }
+
+    private var singleOutputSection: some View {
+        Section {
+            Text(L10n.singleVideoOutputFooter)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+        } header: {
+            Label(L10n.videoOutput, systemImage: "film.stack")
         }
     }
 

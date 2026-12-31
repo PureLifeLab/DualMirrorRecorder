@@ -1,0 +1,4 @@
+· Nuevo modo de cámara única: cambia entre cámara doble y única con un toque arriba; las cámaras frontal y trasera hacen fotos o vídeo por separado, manteniendo belleza, filtros y efectos de fondo
+· La cámara trasera cambia entre 0,5×, 1×, 2× y teleobjetivo (3×/5×, según el modelo); toca para enfocar, bloquea enfoque y exposición y desliza para ajustar el brillo
+· Flash con apagado, automático y encendido
+· Nuevas líneas de cuadrícula, nivel y opción de espejo frontal en Ajustes > Guías de disparo

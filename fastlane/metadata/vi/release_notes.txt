@@ -1,0 +1,4 @@
+· Chế độ một camera mới: chạm một lần ở thanh trên để chuyển camera kép/một camera; camera trước và sau đều tự chụp ảnh hoặc quay video riêng, vẫn dùng được làm đẹp, bộ lọc và hiệu ứng nền
+· Camera sau chuyển giữa 0.5×, 1×, 2× và ống kính tele (3×/5×, tùy máy); chạm để lấy nét, khóa lấy nét và phơi sáng, kéo để tinh chỉnh độ sáng
+· Đèn flash có tắt, tự động và bật
+· Bổ sung đường lưới, thước cân bằng và công tắc lật gương camera trước trong Cài đặt > Hỗ trợ khung hình

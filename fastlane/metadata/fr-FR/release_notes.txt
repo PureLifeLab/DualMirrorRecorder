@@ -1,0 +1,4 @@
+· Nouveau mode mono-caméra : basculez entre double et mono-caméra d’un geste en haut ; les caméras avant et arrière prennent chacune photos ou vidéos, avec beauté, filtres et effets d’arrière-plan toujours disponibles
+· La caméra arrière passe de 0,5× à 1×, 2× ou téléobjectif (3×/5×, selon le modèle) ; touchez pour faire le point, verrouillez mise au point et exposition, glissez pour ajuster la luminosité
+· Flash désactivé, auto ou activé
+· Nouvelles grille, niveau et option miroir de la caméra avant dans Réglages > Aides de cadrage

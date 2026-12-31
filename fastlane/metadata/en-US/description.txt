@@ -1,0 +1,40 @@
+DualView helps you shoot it once and post it straight away. Record from the front and back cameras at the same time and get a finished vertical 9:16 two-shot clip on the spot — beauty, background blur and subtitles are baked into the video while you record, so the export is ready to share with no re-editing. Reaction videos, talking-head and live-selling, store reviews, tutorials, fitness comparisons, inside-and-outside-car shots — all in one take.
+
+Three things a stock camera or a collage editor won't give you:
+· A vertical two-shot result the built-in dual capture can't make — the system dual capture pins the small window and crops it away in 9:16. Here Picture-in-Picture, Side-by-Side and Top-Bottom all export a ready-to-post vertical clip, and the PiP window can be dragged anywhere.
+· Beauty / background blur / captions baked into the file, not just the preview — what you see is what you save; done shooting, done editing.
+· Two separate tracks — front and back are each kept on their own file, so you can export and grade them independently instead of getting one flattened image.
+
+Everything included:
+· True dual-camera capture — front and back run simultaneously, composited in real time
+· Three pro layouts — Picture-in-Picture, Split Horizontal, Split Vertical
+· 4K Ultra HD — 4K / 2.7K / 1080P, up to 60FPS
+· Face beauty — brightens the tone and lightly softens lines while keeping real skin texture, no full-face blur; front camera only, fully on-device
+· 5 filter styles — Original, Natural, Fresh, Cream Skin, Film, applied in one tap
+· On-device retouch — lip tint, placed by local face landmarks so only the lips change
+· Virtual background — on-device person segmentation blurs the backdrop while you stay sharp
+· Live captions — speech transcribed on-device after recording and burned into the video, fully offline
+· Pro controls — stabilization, exposure / focus / white-balance lock
+· Flexible watermark — custom text + live timestamp, 4 positions
+· Draggable PiP — move the window freely, double-tap to snap to corners
+· Works on older iPhones — dual-camera capture runs on iPhone XS and later, not limited to the newest flagships
+
+Pro unlock (one-time purchase, free for existing buyers):
+· Unlimited recording length (free version limited to 60s)
+· All layouts unrestricted
+· 4K / 2.7K + 60FPS + H.265
+· Beauty, filters and lip tint retouch
+· Beauty, background blur and captions baked into the exported file
+· Virtual background: backdrop blur
+· Live captions burned into the video, on-device
+· Pause & resume recording
+· Dual aspect ratio output (9:16 + 16:9)
+· Custom watermark & remove app watermark
+· All pro settings (stabilization / exposure / focus / WB lock)
+· Export to Photos + share
+
+Privacy promise:
+Runs entirely offline. No data collection, no ads, no third-party SDKs, no backend. Your footage stays on your device.
+
+Requirements:
+iPhone XS or later, iOS 16.0+

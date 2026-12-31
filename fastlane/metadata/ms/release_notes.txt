@@ -1,0 +1,4 @@
+· Mod kamera tunggal baharu: tukar antara kamera dwi dan tunggal dengan satu ketikan di bahagian atas; kamera hadapan dan belakang masing-masing boleh mengambil foto atau video sendiri, dengan kecantikan, penapis dan kesan latar
+· Kamera belakang bertukar antara 0.5×, 1×, 2× dan telefoto (3×/5×, bergantung pada model); ketik untuk fokus, kunci fokus dan pendedahan, leret untuk melaras kecerahan
+· Denyar menyokong tutup, auto dan buka
+· Garisan grid, paras dan suis cermin kamera depan baharu dalam Tetapan > Panduan rakaman

@@ -129,7 +129,15 @@ final class LocalizationTests: XCTestCase {
             ("beautySmoothing", L10n.beautySmoothing),
             ("beautyDescription", L10n.beautyDescription),
             ("paywallNetworkNote", L10n.paywallNetworkNote),
-            ("copyright", L10n.copyright)
+            ("copyright", L10n.copyright),
+            ("modeDual", L10n.modeDual),
+            ("modeSingle", L10n.modeSingle),
+            ("singleVideoOutputFooter", L10n.singleVideoOutputFooter),
+            ("captureAssist", L10n.captureAssist),
+            ("gridLines", L10n.gridLines),
+            ("level", L10n.level),
+            ("mirrorFrontCamera", L10n.mirrorFrontCamera),
+            ("captureAssistFooter", L10n.captureAssistFooter)
         ]
         for (name, value) in keys {
             XCTAssertFalse(
@@ -475,12 +483,12 @@ final class LocalizationTests: XCTestCase {
 
     private static let whatsNewKeys = [
         "whatsNewTitle",
-        "whatsNewBeautyTitle",
-        "whatsNewBeautyBody",
-        "whatsNewLanguageTitle",
-        "whatsNewLanguageBody",
-        "whatsNewPermissionTitle",
-        "whatsNewPermissionBody",
+        "whatsNewSingleTitle",
+        "whatsNewSingleBody",
+        "whatsNewCameraTitle",
+        "whatsNewCameraBody",
+        "whatsNewAssistTitle",
+        "whatsNewAssistBody",
         "whatsNewAction"
     ]
 
@@ -488,12 +496,12 @@ final class LocalizationTests: XCTestCase {
     func testWhatsNewStringsAreNonEmpty() {
         let keys: [(String, String)] = [
             ("whatsNewTitle", L10n.whatsNewTitle),
-            ("whatsNewBeautyTitle", L10n.whatsNewBeautyTitle),
-            ("whatsNewBeautyBody", L10n.whatsNewBeautyBody),
-            ("whatsNewLanguageTitle", L10n.whatsNewLanguageTitle),
-            ("whatsNewLanguageBody", L10n.whatsNewLanguageBody),
-            ("whatsNewPermissionTitle", L10n.whatsNewPermissionTitle),
-            ("whatsNewPermissionBody", L10n.whatsNewPermissionBody),
+            ("whatsNewSingleTitle", L10n.whatsNewSingleTitle),
+            ("whatsNewSingleBody", L10n.whatsNewSingleBody),
+            ("whatsNewCameraTitle", L10n.whatsNewCameraTitle),
+            ("whatsNewCameraBody", L10n.whatsNewCameraBody),
+            ("whatsNewAssistTitle", L10n.whatsNewAssistTitle),
+            ("whatsNewAssistBody", L10n.whatsNewAssistBody),
             ("whatsNewAction", L10n.whatsNewAction)
         ]
         for (name, value) in keys {
@@ -508,25 +516,25 @@ final class LocalizationTests: XCTestCase {
     /// 三条卖点与按钮在同一语言下不应出现重复文案，避免复制粘贴错位。
     func testWhatsNewHighlightsAreDistinct() {
         let titles = [
-            L10n.whatsNewBeautyTitle,
-            L10n.whatsNewLanguageTitle,
-            L10n.whatsNewPermissionTitle
+            L10n.whatsNewSingleTitle,
+            L10n.whatsNewCameraTitle,
+            L10n.whatsNewAssistTitle
         ]
         XCTAssertEqual(Set(titles).count, titles.count, "three update highlights need distinct titles")
         let bodies = [
-            L10n.whatsNewBeautyBody,
-            L10n.whatsNewLanguageBody,
-            L10n.whatsNewPermissionBody
+            L10n.whatsNewSingleBody,
+            L10n.whatsNewCameraBody,
+            L10n.whatsNewAssistBody
         ]
         XCTAssertEqual(Set(bodies).count, bodies.count, "three update highlights need distinct bodies")
         XCTAssertNotEqual(L10n.whatsNewAction, L10n.onboardingStart, "卡片按钮与引导页按钮各自独立")
     }
 
-    /// 美颜说明里的入口必须与设置页的实际分区名称逐字一致，否则用户照着找不到开关。
-    func testWhatsNewBeautyHintNamesTheRealSettingsEntry() {
-        let body = L10n.whatsNewBeautyBody
+    /// 构图辅助说明里的入口必须与设置页的实际分区名称逐字一致，否则用户照着找不到开关。
+    func testWhatsNewAssistHintNamesTheRealSettingsEntry() {
+        let body = L10n.whatsNewAssistBody
         XCTAssertTrue(body.contains(L10n.settings), "入口应写到「\(L10n.settings)」：\(body)")
-        XCTAssertTrue(body.contains(L10n.beauty), "入口应写到「\(L10n.beauty)」：\(body)")
+        XCTAssertTrue(body.contains(L10n.captureAssist), "入口应写到「\(L10n.captureAssist)」：\(body)")
     }
 
     /// 八条文案在源文件里必须 13 个语种全填，且非英语语种不能照抄英文占位。

@@ -179,6 +179,123 @@ final class CoreLogicTests: XCTestCase {
         XCTAssertEqual(CameraManager.clampZoom(-3, max: 10), 1.0)
         // Degenerate max below 1 must still produce a usable lower bound of 1
         XCTAssertEqual(CameraManager.clampZoom(5, max: 0.5), 1.0)
+        XCTAssertEqual(CameraManager.clampZoom(0.5, min: 0.5, max: 10), 0.5)
+        XCTAssertEqual(CameraManager.clampZoom(0.25, min: 0.5, max: 10), 0.5)
+    }
+
+    // MARK: - Single-mode lens, flash, exposure and level helpers
+
+    func testSingleLensRawValuesAndLabels() {
+        XCTAssertEqual(SingleLens.ultraWide.rawValue, "0.5")
+        XCTAssertEqual(SingleLens.wide.rawValue, "1")
+        XCTAssertEqual(SingleLens.double.rawValue, "2")
+        XCTAssertEqual(SingleLens.telephoto.rawValue, "tele")
+        XCTAssertEqual(SingleLens.ultraWide.displayLabel, "0.5×")
+        XCTAssertEqual(SingleLens.wide.displayLabel, "1×")
+        XCTAssertEqual(SingleLens.double.displayLabel, "2×")
+        XCTAssertEqual(SingleLens.label(for: .telephoto, telephotoFactor: 5), "5×")
+        XCTAssertEqual(SingleLens.label(for: .telephoto, telephotoFactor: 3), "3×")
+        XCTAssertEqual(SingleLens.ultraWide.displayFactor, 0.5)
+        XCTAssertEqual(SingleLens.wide.displayFactor, 1)
+        XCTAssertEqual(SingleLens.double.displayFactor, 2)
+    }
+
+    func testSingleLensVirtualDeviceZoomMapping() {
+        // Triple camera: min factor 1.0 is ultra-wide (0.5×), first switch-over
+        // factor 2.0 is wide (1×), and 2× is a 2x crop of wide.
+        let tripleType = AVCaptureDevice.DeviceType.builtInTripleCamera
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .ultraWide, deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 6.0]),
+            1.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .wide, deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 6.0]),
+            2.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .double, deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 6.0]),
+            4.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .telephoto, deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 6.0]),
+            6.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .telephoto, deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 10.0]),
+            10.0
+        )
+        XCTAssertEqual(
+            CameraManager.telephotoDisplayFactor(deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 10.0]),
+            5.0
+        )
+        XCTAssertEqual(
+            CameraManager.telephotoDisplayFactor(deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0, 6.0]),
+            3.0
+        )
+        XCTAssertNil(
+            CameraManager.telephotoDisplayFactor(deviceType: tripleType, minZoom: 1.0, switchOverFactors: [2.0])
+        )
+
+        let dualWideType = AVCaptureDevice.DeviceType.builtInDualWideCamera
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .ultraWide, deviceType: dualWideType, minZoom: 1.0, switchOverFactors: [2.0]),
+            1.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .wide, deviceType: dualWideType, minZoom: 1.0, switchOverFactors: [2.0]),
+            2.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .double, deviceType: dualWideType, minZoom: 1.0, switchOverFactors: [2.0]),
+            4.0
+        )
+        XCTAssertNil(
+            CameraManager.telephotoDisplayFactor(deviceType: dualWideType, minZoom: 1.0, switchOverFactors: [2.0])
+        )
+
+        // Devices without ultra-wide fall back to the physical wide camera.
+        let wideType = AVCaptureDevice.DeviceType.builtInWideAngleCamera
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .wide, deviceType: wideType, minZoom: 1.0, switchOverFactors: []),
+            1.0
+        )
+        XCTAssertEqual(
+            CameraManager.singleZoomFactor(for: .double, deviceType: wideType, minZoom: 1.0, switchOverFactors: []),
+            2.0
+        )
+    }
+
+    func testFlashModeCycleAndMapping() {
+        XCTAssertEqual(FlashMode.off.next, .auto)
+        XCTAssertEqual(FlashMode.auto.next, .on)
+        XCTAssertEqual(FlashMode.on.next, .off)
+        XCTAssertFalse(FlashMode.off.isActive)
+        XCTAssertTrue(FlashMode.auto.isActive)
+        XCTAssertTrue(FlashMode.on.isActive)
+        XCTAssertEqual(FlashMode.off.photoFlashMode, .off)
+        XCTAssertEqual(FlashMode.auto.photoFlashMode, .auto)
+        XCTAssertEqual(FlashMode.on.photoFlashMode, .on)
+        XCTAssertFalse(FlashMode.off.iconName.isEmpty)
+        XCTAssertFalse(FlashMode.auto.iconName.isEmpty)
+        XCTAssertFalse(FlashMode.on.iconName.isEmpty)
+    }
+
+    func testClampExposureBias() {
+        XCTAssertEqual(CameraManager.clampExposureBias(-2, lower: -2, upper: 2), -2)
+        XCTAssertEqual(CameraManager.clampExposureBias(0.5, lower: -2, upper: 2), 0.5)
+        XCTAssertEqual(CameraManager.clampExposureBias(3, lower: -2, upper: 2), 2)
+        XCTAssertEqual(CameraManager.clampExposureBias(-9, lower: -2, upper: 2), -2)
+        XCTAssertEqual(CameraManager.clampExposureBias(.nan, lower: -2, upper: 2), 0)
+        XCTAssertEqual(CameraManager.clampExposureBias(.infinity, lower: -2, upper: 2), 0)
+        // Device-reported range can be tighter than the UI range.
+        XCTAssertEqual(CameraManager.clampExposureBias(1.5, lower: -1, upper: 1), 1)
+    }
+
+    func testLevelRollDegrees() {
+        XCTAssertEqual(LevelDetector.rollDegrees(gravityX: 0, gravityY: -1), 0, accuracy: 0.001)
+        XCTAssertEqual(LevelDetector.rollDegrees(gravityX: 0.5, gravityY: -0.866), 30, accuracy: 0.1)
+        XCTAssertEqual(LevelDetector.rollDegrees(gravityX: -0.5, gravityY: -0.866), -30, accuracy: 0.1)
+        XCTAssertEqual(LevelDetector.rollDegrees(gravityX: 0, gravityY: 0), 0)
     }
 
     // MARK: - WatermarkRenderer
@@ -660,6 +777,51 @@ final class CoreLogicTests: XCTestCase {
         let vBottom = rgb(of: vertical, x: 54, y: 144)
         XCTAssertGreaterThan(vTop.b, 200, "上半应为自拍画面（蓝）")
         XCTAssertGreaterThan(vBottom.r, 200, "下半应为后置主画面（红）")
+    }
+
+    func testCaptureModeDisplayNamesAndRawValues() {
+        XCTAssertEqual(CaptureMode.dual.rawValue, "dual")
+        XCTAssertEqual(CaptureMode.single.rawValue, "single")
+        XCTAssertFalse(CaptureMode.dual.displayName.isEmpty)
+        XCTAssertFalse(CaptureMode.single.displayName.isEmpty)
+        XCTAssertNotEqual(CaptureMode.dual.displayName, CaptureMode.single.displayName)
+    }
+
+    func testSinglePhotoRenderAppliesAspectCropAndPreservesSourceWhenOriginal() throws {
+        let source = try makeSolidPixelBuffer(width: 40, height: 60, b: 20, g: 120, r: 220)
+        func render(_ template: AspectRatioTemplate) throws -> CGImage {
+            try XCTUnwrap(PhotoComposer.renderSinglePhoto(
+                source: source,
+                cropTemplate: template,
+                applyEffects: false,
+                beautySettings: BeautyFilterManager.Settings(),
+                beauty: BeautyFilterManager(),
+                watermark: nil,
+                showBranding: false
+            ), "\(template) render failed")
+        }
+
+        let original = try render(.original)
+        XCTAssertEqual(original.width, 40)
+        XCTAssertEqual(original.height, 60)
+
+        let square = try render(.r1_1)
+        XCTAssertEqual(square.width, 40)
+        XCTAssertEqual(square.height, 40)
+
+        let wide = try render(.r16_9)
+        XCTAssertEqual(wide.width, 40)
+        XCTAssertEqual(wide.height, 22)
+
+        let tall = try render(.r9_16)
+        XCTAssertEqual(tall.width, 32)
+        XCTAssertEqual(tall.height, 60)
+
+        // 纯色源经过裁剪后仍保持原色，确保 CI 坐标换算没有把画面裁到黑边。
+        let sample = rgb(of: square, x: 20, y: 20)
+        XCTAssertGreaterThan(sample.r, 180)
+        XCTAssertGreaterThan(sample.b, 10)
+        XCTAssertLessThan(sample.b, 80)
     }
 
     /// 生成一张纯色 BGRA 像素缓冲。
@@ -1474,7 +1636,7 @@ final class BeautyOngoingNoteTests: XCTestCase {
             ("pt", "melhorando"),
             ("th", "ดีขึ้น")
         ]
-        for key in ["onboardingPage2Body", "beautyDescription", "whatsNewBeautyBody"] {
+        for key in ["onboardingPage2Body", "beautyDescription"] {
             let line = try localizationLine(for: key)
             for (label, marker) in markers {
                 guard let value = value(ofLabel: label, in: line) else {
@@ -1491,8 +1653,7 @@ final class BeautyOngoingNoteTests: XCTestCase {
     func testOngoingOptimizationNoteIsLiveInCurrentLanguage() {
         let runtime: [String] = [
             L10n.onboardingPage2Body,
-            L10n.beautyDescription,
-            L10n.whatsNewBeautyBody
+            L10n.beautyDescription
         ]
         let latinMarkers = ["improving", "verbessert", "s'améliorer", "mejorando", "melhorando"]
         let cjkMarkers = ["持续优化", "持續優化", "改善", "개선"]
@@ -1536,7 +1697,7 @@ final class BeautyPipelineShapeTests: XCTestCase {
     /// 取 applyVideoBeauty 函数体（到下一个 MARK 为止）。
     private func pipelineBody() throws -> String {
         let source = try managerSource
-        guard let start = source.range(of: "private func applyVideoBeauty(to image: CIImage"),
+        guard let start = source.range(of: "private func applyVideoBeauty(to "),
               let end = source.range(of: "// MARK: - Face Detection",
                                      range: start.upperBound..<source.endIndex) else {
             XCTFail("applyVideoBeauty 结构变了，需要同步更新这条护栏")
@@ -1938,11 +2099,11 @@ final class BeautyPipelineShapeTests: XCTestCase {
                                        faceMidXDet: 60, faceWidthDet: 100))
     }
 
-    /// 眉顶附近的假触发（反光碎发）必须被 0.06·span 有效区挡住：
-    /// 参考带仍是纯皮肤（暖度基准成立），仅在眉顶上方 0.03–0.05·span 注入
-    /// 高频噪声（碎发/反光）→ 触发候选落在有效区外 → 整带拒收 → nil → 回退固定比例。
-    /// 真机 A 图实测：两条竖带在反光发丝处假早触发（td 386/394 vs 真值 465），
-    /// 采纳 min-CI + 有效区挡掉后椭圆顶仍落在真发际上。
+    /// 眉顶附近的亮纹理噪声（反光碎发/额纹）不得触发：D1 后有两道防线——
+    /// ① std 判据的暗度门槛（噪声行均亮度 129.6 高于暗度门槛 122.9，std 不再爆触发）；
+    /// ② 0.14·span 有效下界（噪声带在眉顶上方 0.027·span，即使触发也落在有效区外）。
+    /// 任一生效都整带 nil → 回退固定比例。真机 A 图实测：旧判据两条竖带在反光
+    /// 发丝处假早触发（td 386/394 vs 真值 465）。
     func testDetectHairlineYRejectsCandidatesTooCloseToBrows() {
         let detW = 120, detH = 240
         let spanDet: CGFloat = 150, browTopDet: CGFloat = 170
@@ -1962,6 +2123,127 @@ final class BeautyPipelineShapeTests: XCTestCase {
                                   browTopDet: browTopDet, spanDet: spanDet,
                                   faceMidXDet: 60, faceWidthDet: 100)
         XCTAssertNil(y, "0.06·span 内的候选是反光假触发，必须整带拒收")
+    }
+
+    // MARK: 发际扫描 D1 修复护栏（.tmp/face 真机灰斑量化）
+
+    /// 灰斑机理①：明亮暖色皮肤上的额纹（std 爆但不比参考带暗）被旧 std 判据当发际。
+    /// 暗帧模拟实测在眉上 0.04·span 触发（pip1 带0 行 luma 175 vs 参考 172、std 29.5），
+    /// 距旧 0.06 窗口一线之隔 → 间歇性灰斑。修复：std 触发须「明显暗于参考带中位
+    /// max(0.10, 0.30·refLuma)」。护栏：亮纹理带落在有效区中段 0.29·span —— 没有暗度
+    /// 门槛这里必被采纳（非 nil），有门槛必须整带 nil 回退固定比例。
+    func testDetectHairlineYIgnoresBrightTexturedSkin() {
+        let detW = 120, detH = 240
+        let spanDet: CGFloat = 150, browTopDet: CGFloat = 150
+        var px = makeHairlineBuffer(detW: detW, detH: detH, hairBoundaryRow: nil)
+        // 眉顶上方 0.29–0.31·span（row 44..46）注入亮暖高频纹理：行均亮度 184
+        // 高于暗度门槛 122.9（参考中位 175.5）、std 38.9 —— 旧判据必触发。
+        for row in 44...46 {
+            for x in 0..<detW {
+                let i = (row * detW + x) * 4
+                if x % 2 == 0 { px[i] = 250; px[i + 1] = 220; px[i + 2] = 170 }
+                else          { px[i] = 170; px[i + 1] = 140; px[i + 2] = 110 }
+            }
+        }
+        XCTAssertNil(G.detectHairlineY(px: px, detW: detW, detH: detH,
+                                       browTopDet: browTopDet, spanDet: spanDet,
+                                       faceMidXDet: 60, faceWidthDet: 100),
+                     "额纹（std 爆但不暗于参考带）不是发际，暗度门槛必须拦住")
+    }
+
+    /// 暗度门槛不得误伤真发际：冷光场景（参考带暖度 0.039 < warmRefFloor，暖判据
+    /// 全程停用）里，眉顶上方 0.29·span 的暗色高频碎发必须靠「std 爆 + 明显暗于
+    /// 参考带」检出。
+    func testDetectHairlineYStillFindsDarkHairInColdScene() {
+        let detW = 120, detH = 240
+        let spanDet: CGFloat = 150, browTopDet: CGFloat = 150
+        var px = [UInt8](repeating: 0, count: detW * detH * 4)
+        for row in 0..<detH {
+            for x in 0..<detW {
+                let i = (row * detW + x) * 4
+                px[i] = 165; px[i + 1] = 160; px[i + 2] = 155; px[i + 3] = 255
+            }
+        }
+        // row 44..46 暗色高频碎发：行均亮度 67 远暗于门槛 112.6（参考中位 160.9）、
+        // std 28.8；触发候选 = detH-(44+2) = 194 → 0.29·span，有效区内必须采纳。
+        for row in 44...46 {
+            for x in 0..<detW {
+                let i = (row * detW + x) * 4
+                if x % 2 == 0 { px[i] = 100; px[i + 1] = 95; px[i + 2] = 90 }
+                else          { px[i] = 40;  px[i + 1] = 38; px[i + 2] = 36 }
+            }
+        }
+        let y = G.detectHairlineY(px: px, detW: detW, detH: detH,
+                                  browTopDet: browTopDet, spanDet: spanDet,
+                                  faceMidXDet: 60, faceWidthDet: 100)
+        guard let y else { return XCTFail("冷光场景真发际必须靠 std+暗度判据检出") }
+        XCTAssertEqual(y, CGFloat(detH) - 46 + spanDet * G.HairlineScan.marginRatio, accuracy: 3)
+        XCTAssertGreaterThan(y, browTopDet + spanDet * G.HairlineScan.minValidity)
+    }
+
+    /// 灰斑机理②（下界 0.06→0.14）：眉顶上方 0.13·span 的真暗带候选落在旧窗口
+    /// (0.06, 0.14) 内、新下界之外 —— 旧判据会采纳、新判据必须整带拒收回退固定比例；
+    /// 同一几何把发际抬到 0.19·span 则必须正常检出，证明拒收来自新下界而非判据失明。
+    /// .tmp/face：修复后椭圆顶 pip1 td252→229、pip2 241→212（贴回真发际）。
+    func testDetectHairlineYRejectsCandidatesBelowNewLowerBound() {
+        let detW = 120, detH = 240
+        let spanDet: CGFloat = 150, browTopDet: CGFloat = 150
+        func buffer(hairBoundaryRow: Int) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: detW * detH * 4)
+            for row in 0..<detH {
+                let isHair = row < hairBoundaryRow
+                for x in 0..<detW {
+                    let i = (row * detW + x) * 4
+                    px[i] = isHair ? 90 : 200
+                    px[i + 1] = isHair ? 88 : 170
+                    px[i + 2] = isHair ? 86 : 140
+                    px[i + 3] = 255
+                }
+            }
+            return px
+        }
+        // 边界 row 71：触发 row 68 → 候选 170 → 偏移 0.133·span < 0.14，拒收。
+        // 参考带 row 60..83 含 11 行头发，中位数仍取皮肤（13/24）→ 判据不受污染。
+        XCTAssertNil(G.detectHairlineY(px: buffer(hairBoundaryRow: 71), detW: detW, detH: detH,
+                                       browTopDet: browTopDet, spanDet: spanDet,
+                                       faceMidXDet: 60, faceWidthDet: 100),
+                     "0.13·span 的候选低于 0.14 下界，必须整带拒收")
+        // 边界 row 60：触发 row 57 → 候选 181 → 偏移 0.207·span，必须检出。
+        let y = G.detectHairlineY(px: buffer(hairBoundaryRow: 60), detW: detW, detH: detH,
+                                  browTopDet: browTopDet, spanDet: spanDet,
+                                  faceMidXDet: 60, faceWidthDet: 100)
+        guard let y else { return XCTFail("0.21·span 的真发际必须检出") }
+        XCTAssertEqual(y, CGFloat(detH) - 59 + spanDet * G.HairlineScan.marginRatio, accuracy: 3)
+    }
+
+    /// 灰斑机理③（min→median 聚合）：旧 min-CI 把椭圆顶系统性钉在最早触发的单带上
+    /// （真机实测停在发际阴影带下缘 0.23·span，真发际 0.44~0.52·span，额头常年欠
+    /// 提亮 → 暗光灰斑）。护栏：三条竖带发际错开（边界 row 52/48/44 → 候选
+    /// 189/193/197），必须采纳中位 193；旧 min 会采纳 189（差 4 > accuracy）。
+    func testDetectHairlineYAdoptsMedianOfStrips() {
+        let detW = 120, detH = 240
+        let spanDet: CGFloat = 150, browTopDet: CGFloat = 150
+        var px = [UInt8](repeating: 0, count: detW * detH * 4)
+        // 三条竖带的 x 区间（faceMidX 60、faceWidth 100、偏移 ±0.22、半宽 10）
+        let zones: [(x: ClosedRange<Int>, boundary: Int)] = [
+            (28...48, 52), (50...70, 48), (72...92, 44),
+        ]
+        for row in 0..<detH {
+            for x in 0..<detW {
+                let isHair = zones.contains { $0.x.contains(x) && row < $0.boundary }
+                let i = (row * detW + x) * 4
+                px[i] = isHair ? 90 : 200
+                px[i + 1] = isHair ? 88 : 170
+                px[i + 2] = isHair ? 86 : 140
+                px[i + 3] = 255
+            }
+        }
+        let y = G.detectHairlineY(px: px, detW: detW, detH: detH,
+                                  browTopDet: browTopDet, spanDet: spanDet,
+                                  faceMidXDet: 60, faceWidthDet: 100)
+        guard let y else { return XCTFail("三条带各自命中真发际，必须采纳中位") }
+        XCTAssertEqual(y, 193 + spanDet * G.HairlineScan.marginRatio, accuracy: 2,
+                       "必须取三带中位（193+余量），旧 min 聚合会采纳最早的 189")
     }
 
     /// build 37「头顶亮光下光晕反复出现」三件套的钉子（量化依据见 BeautyGeometry 注释）。
@@ -2294,8 +2576,10 @@ final class BeautyPipelineShapeTests: XCTestCase {
                       "质量优先才走完整多帧处理（Smart HDR / Deep Fusion 全开）")
         XCTAssertTrue(setup.contains("isHighResolutionCaptureEnabled = true"),
                       "高分辨率拍摄才拿得到照片 ISP 的完整输出")
-        XCTAssertEqual(setup.components(separatedBy: "photoConn.isVideoMirrored = true").count - 1, 1,
-                       "只有自拍路镜像（与自拍视频流一致），后置路必须保持非镜像")
+        XCTAssertEqual(setup.components(separatedBy: "photoConn.isVideoMirrored = backCam.position == .front && mirrorFront").count - 1, 1,
+                       "自拍路镜像跟随前置镜像开关")
+        XCTAssertEqual(setup.components(separatedBy: "photoConn.isVideoMirrored = frontCam.position == .front && mirrorFront").count - 1, 1,
+                       "后置路非镜像（除非主画面切到前置），且同样遵循镜像开关")
 
         guard let bodyStart = camera.range(of: "func captureDualPhoto()"),
               let bodyEnd = camera.range(of: "private func captureFallbackFromVideoFrames",
@@ -2383,7 +2667,7 @@ final class BeautyPipelineShapeTests: XCTestCase {
     func testMotionAdaptiveTrackingIsWired() throws {
         let src = try managerSource
 
-        guard let beautyStart = src.range(of: "private func applyVideoBeauty(to image: CIImage"),
+        guard let beautyStart = src.range(of: "private func applyVideoBeauty(to "),
               let beautyEnd = src.range(of: "// MARK: - Face Detection",
                                          range: beautyStart.upperBound..<src.endIndex) else {
             XCTFail("applyVideoBeauty 结构变了，需要同步更新这条护栏"); return

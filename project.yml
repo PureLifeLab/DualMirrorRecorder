@@ -11,8 +11,8 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    MARKETING_VERSION: "1.4.0"
-    CURRENT_PROJECT_VERSION: "33"
+    MARKETING_VERSION: "1.5.0"
+    CURRENT_PROJECT_VERSION: "39"
     ENABLE_BITCODE: NO
     CODE_SIGN_STYLE: Automatic
 
@@ -86,7 +86,7 @@ targets:
         INFOPLIST_FILE: DualMirrorRecorder/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        CURRENT_PROJECT_VERSION: "33"
+        CURRENT_PROJECT_VERSION: "39"
         DEVELOPMENT_TEAM: ""
     entitlements:
       path: DualMirrorRecorder/DualMirrorRecorder.entitlements

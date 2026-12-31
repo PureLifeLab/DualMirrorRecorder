@@ -1,0 +1,40 @@
+DualView te ayuda a grabar una vez y publicar al instante. Graba con las cámaras frontal y trasera al mismo tiempo y obtén en el acto un clip vertical 9:16 a dos planos listo para publicar: belleza, desenfoque de fondo y subtítulos se integran en el vídeo mientras grabas, así que la exportación se comparte sin volver a editar. Vídeos de reacción, talking-head y venta en directo, reseñas en tienda, tutoriales, comparativas de fitness, planos interior/exterior de coche — en una sola toma.
+
+Tres cosas que una cámara del sistema o un editor de collage no te da:
+· Un resultado vertical a dos planos que la doble captura integrada no puede hacer — la doble captura del sistema fija la ventana pequeña y la recorta en 9:16. Aquí Imagen en imagen, Lado a lado y Arriba/abajo exportan un clip vertical listo para publicar, y la ventana PiP se puede arrastrar a cualquier sitio.
+· Belleza / desenfoque de fondo / subtítulos integrados en el archivo, no solo en la vista previa — lo que ves es lo que guardas; terminas de grabar, terminas de editar.
+· Dos pistas separadas — la frontal y la trasera se guardan cada una en su archivo, así puedes exportarlas y tratarlas por separado en lugar de obtener una sola imagen plana.
+
+Incluido:
+· Doble cámara real — frontal y trasera funcionan a la vez, compuestas en tiempo real
+· Tres diseños pro — Imagen en imagen, pantalla dividida horizontal, pantalla dividida vertical
+· 4K Ultra HD — 4K / 2.7K / 1080P, hasta 60 FPS
+· Belleza facial — aclara el tono y suaviza ligeramente las líneas conservando la textura real de la piel, sin difuminar toda la cara; solo cámara frontal, todo en el dispositivo
+· 5 estilos de filtros — Original, Natural, Fresco, Piel cremosa, Cine, con un toque
+· Retoque en el dispositivo — color de labios, calculado con puntos faciales locales: solo cambian los labios
+· Desenfoque de fondo (Pro) — segmentación de persona en el dispositivo: tú sigues nítido
+· Subtítulos en directo — voz transcrita en el dispositivo tras grabar e incrustada en el vídeo, totalmente sin conexión
+· Controles pro — estabilización, bloqueo de exposición / enfoque / balance de blancos
+· Marca de agua flexible — texto personalizado + sello de tiempo en directo, 4 posiciones
+· PiP arrastrable — mueve la ventana libremente, doble toque para ajustarla a las esquinas
+· Funciona en iPhones más antiguos — la doble cámara funciona en iPhone XS y posteriores, no se limita a los últimos buques insignia
+
+Desbloqueo Pro (compra única, gratis para compradores actuales):
+· Duración de grabación ilimitada (versión gratis limitada a 60 s)
+· Cualquier diseño sin restricciones
+· 4K / 2.7K + 60 FPS + H.265
+· Belleza, filtros y retoque de labios
+· Belleza, desenfoque de fondo y subtítulos integrados en el archivo exportado
+· Desenfoque de fondo (Pro)
+· Subtítulos en directo incrustados en el vídeo, en el dispositivo
+· Pausar y reanudar la grabación
+· Salida en dos relaciones de aspecto: 9:16 o 16:9 (Pro)
+· Marca de agua personalizada y quitar la marca de la app
+· Ajustes pro completos (estabilización / exposición / enfoque / bloqueo WB)
+· Exportar a Fotos + compartir
+
+Compromiso de privacidad:
+Funciona totalmente sin conexión. Sin recolección de datos, sin anuncios, sin SDK de terceros, sin servidor. Tus imágenes se quedan en tu dispositivo.
+
+Requisitos:
+iPhone XS o posterior, iOS 16.0+
