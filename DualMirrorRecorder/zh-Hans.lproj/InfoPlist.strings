@@ -6,4 +6,4 @@ CFBundleName = "双视相机";
 NSCameraUsageDescription = "用于双摄同录与双摄拍照，并支持实时美颜，画面仅在本机处理，不上传。";
 NSMicrophoneUsageDescription = "用于在录制视频时录入环境声音，仅在需要时访问。";
 NSPhotoLibraryAddUsageDescription = "用于将录制完成的视频和拍摄的照片保存到你的相册。";
-NSSpeechRecognitionUsageDescription = "用于在录制结束后于本机将语音转成字幕并烧入成片，识别全程离线完成，音频不上传。";
+NSSpeechRecognitionUsageDescription = "用于在录制时于屏幕上实时显示字幕，并在录制结束后于本机将语音转成字幕烧入成片；识别全程离线完成，音频不上传。";

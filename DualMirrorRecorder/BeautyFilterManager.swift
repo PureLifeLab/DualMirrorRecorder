@@ -69,37 +69,12 @@ class BeautyFilterManager {
         // 美牙在闭嘴时把唇 a* 拉低 1.57、与唇色同开时抵掉约 21% 的唇色收益。唇色有效，保留。
         var lipTintEnabled: Bool = false         // 唇色
         var retouchIntensity: Float = 0.5        // 精修强度
-        // 人像抠像 / 虚拟背景（Pro，端侧 VNGeneratePersonSegmentationRequest）
-        var backgroundMode: BackgroundMode = .off
     }
 
-    /// 虚拟背景模式
-    ///
-    /// 删减记录（build 32）：绿幕 / 摄影棚灰 / 夜空蓝 三个纯色档已移除，只留「背景虚化」。
-    /// 依据是遮罩边缘的几何上限（量具 .tmp/color/probe_seg.swift）：
-    /// 人像遮罩在 512px 网格上生成后拉回原尺寸再高斯柔化（见 `updateSegmentationMaskIfNeeded`），
-    /// 实测 1080p 的 10–90% 过渡带 = 20 px、4K = 39 px；再叠加「遮罩每 2 帧才更新」，运动中边缘每 33ms 跳一次。
-    /// 虚化档背景内容与前景接近，这条发虚带看不见；纯色档背景与肤色无关，
-    /// 20 px 混合带会沿整条轮廓变成可见彩边并随动作爬行——属于做不好的功能，不是档位不够多。
-    /// 旧值 "green"/"studio"/"night" 走 `rawValue` 解析失败自动回落 `.off`，历史预设不会崩。
-    enum BackgroundMode: String, CaseIterable {
-        case off       // 不处理
-        case blur      // 背景虚化
-
-        var displayName: String {
-            switch self {
-            case .off:    return L10n.bgOff
-            case .blur:   return L10n.bgBlur
-            }
-        }
-
-        var symbolName: String {
-            switch self {
-            case .off:    return "xmark.circle"
-            case .blur:   return "camera.filters"
-            }
-        }
-    }
+    // 删减记录（1.5.0）：虚拟背景 / 背景虚化整条功能已移除——
+    // 人像遮罩在 512px 网格上生成后拉回原尺寸再高斯柔化，实测 1080p 的 10–90% 过渡带 = 20 px、
+    // 4K = 39 px，且遮罩每 2 帧才更新，运动中边缘每 33ms 跳一次（量具 .tmp/color/probe_seg.swift）。
+    // 旧偏好/旧预设里的 "backgroundMode" 键不再读取，残留数据自然失效。
 
     // MARK: - Geometry & Strength (pure, unit-testable)
 
@@ -1046,20 +1021,6 @@ class BeautyFilterManager {
         return req
     }()
 
-    // 人像抠像（端侧语义分割）
-    private lazy var segmentationRequest: VNGeneratePersonSegmentationRequest = {
-        let req = VNGeneratePersonSegmentationRequest()
-        req.qualityLevel = .balanced
-        req.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        return req
-    }()
-    private var personMask: CIImage?          // 与 lastMaskExtent 对齐的人像遮罩 (白=人)
-    private var lastMaskExtent: CGRect = .zero
-    private var segFrameCount: Int = 0
-
-    /// 抠像/背景替换是否生效（决定预览层是否需要启用）
-    static func backgroundActive(_ mode: BackgroundMode) -> Bool { mode != .off }
-
     // Smoothed face state (image-space coordinates)
     private var smoothedFaceRect: CGRect = .zero
     private var frameCount: Int = 0
@@ -1214,14 +1175,6 @@ class BeautyFilterManager {
 
         // 7. 预热人脸检测器 (CIDetector + Vision)
         _ = faceDetector?.features(in: warmupImage, options: [CIDetectorImageOrientation: 1])
-
-        // 8. 预热人像分割请求 (VNGeneratePersonSegmentationRequest 首次运行会加载模型，
-        //    提前跑一次避免真正录制时掉帧)
-        if let cg = ciContext.createCGImage(warmupImage, from: size, format: .RGBA8,
-                                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) {
-            let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-            try? handler.perform([segmentationRequest])
-        }
     }
 
     // MARK: - Process Frame
@@ -1253,14 +1206,18 @@ class BeautyFilterManager {
         }
         // 未开磨皮但开了精修时，仍需独立驱动人脸检测
         detectIfNeeded(image, settings: settings)
+        // 真机相机帧带色彩标签，CIToneCurve 直接作用会把亮部钳平成灰白过曝（与 applyVideoBeauty
+        // 入口物化同因）；美颜链已产出新图即已物化，仅当 result 仍是原始相机帧时补物化。
+        if result === image, settings.filterStyleID != FilterStyle.original.rawValue {
+            result = materializeToSRGB(result) ?? result
+        }
         result = applyFilterStyle(settings.filterStyleID, to: result)
         result = applyRetouch(result, settings: settings)
-        result = applyBackground(result, mode: settings.backgroundMode)
         return result
     }
 
     /// 离线烘片专用入口：跳过实时预览的启动帧/预热闸门，对单帧完整应用
-    /// 美颜 → 滤镜 → 精修 → 抠像背景。由 EffectBaker 在导出线程调用。
+    /// 美颜 → 滤镜 → 精修。由 EffectBaker 在导出线程调用。
     /// 调用前应保证该实例仅被导出流程独占使用。
     func processImageForExport(_ image: CIImage, settings: Settings) -> CIImage {
         if ciContext == nil { configure() }        // 确保导出上下文已就绪
@@ -1270,9 +1227,12 @@ class BeautyFilterManager {
             result = applyVideoBeauty(to: result, intensity: settings.beautyIntensity)
         }
         detectIfNeededForExport(image, settings: settings)
+        // 同 processImage：风格链前物化，避免相机帧色彩标签导致色调曲线亮部钳平
+        if result === image, settings.filterStyleID != FilterStyle.original.rawValue {
+            result = materializeToSRGB(result) ?? result
+        }
         result = applyFilterStyle(settings.filterStyleID, to: result)
         result = applyRetouch(result, settings: settings)
-        result = applyBackground(result, mode: settings.backgroundMode)
         return result
     }
 
@@ -1288,10 +1248,28 @@ class BeautyFilterManager {
         }
     }
 
+    /// 导出链路入口的 SDR 物化：把带 HLG/相机色彩标签的源帧转成 sRGB CGImage-backed CIImage。
+    /// 真机实测（2026-12-31 20:19 diag）：mainCI 标了 HLG，但 composited(over:) 合成后
+    /// colorSpace 变 nil，CIContext.render(colorSpace: sRGB) 不再做 HLG→sRGB 转换 → 成片偏亮
+    /// （outLuma 165.5 vs 正确 ~105）。与预览美颜链同路径先物化最稳。
+    func materializeForExport(_ image: CIImage) -> CIImage {
+        if let cs = image.colorSpace, let name = cs.name, name == CGColorSpace.sRGB as CFString {
+            return image
+        }
+        guard let cg = createCGImage(from: image) else { return image }
+        return CIImage(cgImage: cg)
+    }
+
     /// 用导出上下文把处理后的 CIImage 渲染进目标像素缓冲（EffectBaker 复用同一 CIContext）。
     func renderForExport(_ image: CIImage, to pixelBuffer: CVPixelBuffer) {
-        guard let ciContext = ciContext else { return }
-        ciContext.render(image, to: pixelBuffer)
+        guard let ciContext = ciContext, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return }
+        // 不传 colorSpace 时，真机 iOS 26/27 + A17 Pro 的 CIContext 按输入帧色域原样写出：
+        // 「原片 + 美颜关」时主画面与人像两路都是 HLG（BT.2020 / arib-std-b67）相机帧，
+        // 写进无色彩标签的 BGRA 再被 AVAssetWriter 编成无标签 H.264，播放器按 BT.709 解释 →
+        // 成片整体发白过曝（2026-12-31 18:08 实测：成片 meanLuma 205 vs 正确 SDR ~148）。
+        // 旧构建小窗走了 sRGB 美颜物化，整帧输出才恰好是 SDR，掩盖了这条路径。
+        // 固定 sRGB 输出让 CI 做 HLG→SDR 色彩管理；bounds 取图像 extent 保证 1:1 映射。
+        ciContext.render(image, to: pixelBuffer, bounds: image.extent, colorSpace: srgb)
     }
 
     /// Whether any processing is active for the given settings snapshot.
@@ -1304,7 +1282,6 @@ class BeautyFilterManager {
         if settings.beautyEnabled { return true }
         if settings.filterStyleID != FilterStyle.original.rawValue { return true }
         if settings.lipTintEnabled { return true }
-        if settings.backgroundMode != .off { return true }
         return false
     }
 
@@ -2229,78 +2206,6 @@ class BeautyFilterManager {
                             extent: extent)
     }
 
-    // MARK: - Person Segmentation / Virtual Background (端侧)
-
-    /// 人像抠像背景处理（端侧）：只保留「背景虚化」——纯色档已删，理由见 `BackgroundMode` 注释。
-    /// 遮罩缺失或无人脸时自动跳过，不改画面。
-    private func applyBackground(_ image: CIImage, mode: BackgroundMode) -> CIImage {
-        guard mode != .off else { return image }
-        let extent = image.extent
-        updateSegmentationMaskIfNeeded(in: image)
-        guard let mask = personMask, lastMaskExtent == extent else { return image }
-
-        // mask: 1 = 人像(保留原图)，0 = 背景(替换)
-        let blurred = image.applyingGaussianBlur(sigma: 22.0).cropped(to: extent)
-        return image.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: blurred,
-            kCIInputMaskImageKey: mask
-        ]).cropped(to: extent)
-    }
-
-    /// 端侧人像分割（节流每2帧，降采样加速）。得到与 extent 对齐的人像遮罩 (白=人)。
-    private func updateSegmentationMaskIfNeeded(in image: CIImage) {
-        guard let ciContext = ciContext else { return }
-        let extent = image.extent
-        guard extent.width > 1, extent.height > 1 else { return }
-
-        // 节流：已有同尺寸遮罩时，非每2帧直接复用
-        segFrameCount += 1
-        if personMask != nil && lastMaskExtent == extent && segFrameCount % 2 != 0 {
-            return
-        }
-
-        let maxDim: CGFloat = 512
-        let scale = min(1.0, maxDim / max(extent.width, extent.height))
-        let detImage = scale < 1.0 ? image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : image
-        let detExtent = detImage.extent
-        guard let cg = ciContext.createCGImage(
-            detImage, from: detExtent,
-            format: .RGBA8,
-            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
-        ) else { return }
-
-        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-        do {
-            try handler.perform([segmentationRequest])
-        } catch {
-            return
-        }
-
-        guard let observation = segmentationRequest.results?.first else {
-            personMask = nil
-            return
-        }
-        // VNPixelBufferObservation 通过 pixelBuffer 暴露分割遮罩
-        //（outputPixelFormat = OneComponent8，白=人像，黑=背景）
-        let maskBuffer = observation.pixelBuffer
-
-        var mask = CIImage(cvPixelBuffer: maskBuffer)
-        // 归一化到原点
-        mask = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.origin.x,
-                                                      y: -mask.extent.origin.y))
-        // Vision 输出为 top-left 光栅，翻转到与 CIImage 一致的 bottom-left
-        mask = mask.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: mask.extent.height))
-        // 放大回原尺寸
-        let sx = extent.width / mask.extent.width
-        let sy = extent.height / mask.extent.height
-        mask = mask.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-        // 柔化边缘，减少锯齿
-        mask = mask.applyingGaussianBlur(sigma: max(extent.width, extent.height) * 0.004)
-
-        personMask = mask
-        lastMaskExtent = extent
-    }
-
     // MARK: - Utility
 
     func createCGImage(from ciImage: CIImage) -> CGImage? {
@@ -2317,10 +2222,6 @@ class BeautyFilterManager {
         frameCount = 0
         framesWithoutFace = 0
         startupFrameCount = 0
-        // 人像分割遮罩一并清理，避免换摄像头/重开预览时残留上一路遮罩
-        personMask = nil
-        lastMaskExtent = .zero
-        segFrameCount = 0
     }
 }
 
@@ -2337,31 +2238,120 @@ class BeautyFilterManager {
 /// - 高级灰：唇/肤 a* 比 0.81（嘴唇与皮肤糊成同一个色 = 面具感），颊ΔL* 额外 +8.37，环境最大 Δ57。
 /// 三档都是 Pro 卖点位，删掉的是「拍出来不像人」的档位，不是数量。
 /// 旧值 "coolWhite"/"sunny"/"mono" 由 `init?(rawValue:)` 失败自动回落 `.original`，历史预设不会崩。
-enum FilterStyle: String, CaseIterable {
-    case original    // 原相机（不处理）
-    case natural     // 自然（冷调 + 轻微鲜艳）
-    case fresh       // 清新（明亮通透，冷暖适中）
-    case cream       // 奶油肌（暖调柔和，低对比）
-    case film        // 胶片（褪色暗部 + 轻暖）
+///
+/// 风格模式条的分组（1.5.0，与 UI 稿 `原片 / 经典苹果 / 微单 / 胶片 / 复古CCD` 五枚胶囊一一对应）。
+/// 模式条按组切换（点组 → 应用该组代表档），子档在「更多」打开的半屏风格库里选。
+/// 苹果组按 iPhone 机型质感切换（15 Pro / 13 Pro / XS Max / XR / 8 Plus / SE / 6S / 4S，
+/// 对齐美颜相机「经典苹果」模式的机型矩阵），前三个 rawValue 沿用 natural/fresh/cream，
+/// 存量预设只换观感不丢配置；
+/// 胶片组复用现有 film 档，另补拍立得 / 电影机两档。
+enum FilterGroup: String, CaseIterable {
+    case original
+    case apple
+    case mirrorless
+    case film
+    case ccd
 
     var displayName: String {
         switch self {
-        case .original:   return L10n.filterOriginal
-        case .natural:    return L10n.filterNatural
-        case .fresh:      return L10n.filterFresh
-        case .cream:      return L10n.filterCream
+        case .original:   return L10n.styleGroupOriginal
+        case .apple:      return L10n.styleGroupApple
+        case .mirrorless: return L10n.styleGroupMirrorless
         case .film:       return L10n.filterFilm
+        case .ccd:        return L10n.styleGroupCCD
         }
+    }
+
+    var styles: [FilterStyle] { FilterStyle.allCases.filter { $0.group == self } }
+
+    /// 点击模式条组胶囊时立即应用的代表档。
+    var defaultStyle: FilterStyle { styles.first ?? .original }
+
+    /// 原片永远免费，其余档位为 Pro（口径与 `effectiveBeautySnapshot` 的剥离逻辑一致）。
+    var isFree: Bool { self == .original }
+}
+
+enum FilterStyle: String, CaseIterable {
+    case original        // 原片（不处理）
+    case natural         // 经典苹果 · iPhone 15 Pro（真实肤色、柔高光、低眩光）
+    case fresh           // 经典苹果 · iPhone 13 Pro（Photonic 深对比、略冷、更锐）
+    case cream           // 经典苹果 · iPhone XS Max（暖黄老 HDR、柔和轻晕）
+    case iphoneXR        // 经典苹果 · iPhone XR（暖肤透亮、柔白轻晕）
+    case iphone8Plus     // 经典苹果 · iPhone 8 Plus（明亮通透、中性略冷）
+    case iphoneSE        // 经典苹果 · iPhone SE（亮而薄、低反差）
+    case iphone6S        // 经典苹果 · iPhone 6S（偏黄略暗、低饱和）
+    case iphone4S        // 经典苹果 · iPhone 4S（灰雾褪色、抬黑低饱和）
+    case mirrorStandard  // 微单 · 标准（中性干净，轻压饱和）
+    case mirrorPortrait  // 微单 · 人像（暖肤、明亮、低对比）
+    case mirrorSoft      // 微单 · 柔和（奶雾低反差 + 轻光晕）
+    case film            // 胶片 · 胶片（褪色暗部 + 轻暖）
+    case filmPolaroid    // 胶片 · 拍立得（强褪色 + 抬黑 + 暖罩）
+    case filmCinema      // 胶片 · 电影机（冷青调 + 高反差）
+    case ccdRetro        // 复古CCD · 复古（过曝高饱和 + 轻微偏色）
+    case ccdCool         // 复古CCD · 冷调（蓝紫罩）
+    case ccdWarm         // 复古CCD · 暖黄（黄绿罩 + 提亮）
+
+    var group: FilterGroup {
+        switch self {
+        case .original: return .original
+        case .natural, .fresh, .cream, .iphoneXR, .iphone8Plus, .iphoneSE, .iphone6S, .iphone4S:
+            return .apple
+        case .mirrorStandard, .mirrorPortrait, .mirrorSoft: return .mirrorless
+        case .film, .filmPolaroid, .filmCinema:             return .film
+        case .ccdRetro, .ccdCool, .ccdWarm:                 return .ccd
+        }
+    }
+
+    /// 子档名（风格库卡片与模式条选中胶囊「组 · 子档」的后半段）。
+    var displayName: String {
+        switch self {
+        case .original:        return L10n.styleGroupOriginal
+        case .natural:         return L10n.styleIPhone15Pro
+        case .fresh:           return L10n.styleIPhone13Pro
+        case .cream:           return L10n.styleIPhoneXSMax
+        case .iphoneXR:        return L10n.styleIPhoneXR
+        case .iphone8Plus:     return L10n.styleIPhone8Plus
+        case .iphoneSE:        return L10n.styleIPhoneSE
+        case .iphone6S:        return L10n.styleIPhone6S
+        case .iphone4S:        return L10n.styleIPhone4S
+        case .mirrorStandard:  return L10n.styleStandard
+        case .mirrorPortrait:  return L10n.stylePortrait
+        case .mirrorSoft:      return L10n.styleSoft
+        case .film:            return L10n.filterFilm
+        case .filmPolaroid:    return L10n.stylePolaroid
+        case .filmCinema:      return L10n.styleCinema
+        case .ccdRetro:        return L10n.styleCCDRetro
+        case .ccdCool:         return L10n.styleCCDCool
+        case .ccdWarm:         return L10n.styleCCDWarm
+        }
+    }
+
+    /// 模式条选中胶囊的完整标签：非原片组显示「组 · 子档」。
+    var stripLabel: String {
+        group == .original ? group.displayName : "\(group.displayName) · \(displayName)"
     }
 
     /// 图标符号（SF Symbols），用于选择器预览
     var symbolName: String {
         switch self {
-        case .original:   return "camera"
-        case .natural:    return "leaf"
-        case .fresh:      return "drop"
-        case .cream:      return "cloud"
-        case .film:       return "film"
+        case .original:        return "camera"
+        case .natural:         return "leaf"
+        case .fresh:           return "drop"
+        case .cream:           return "cloud"
+        case .iphoneXR:        return "sun.max.fill"
+        case .iphone8Plus:     return "burst"
+        case .iphoneSE:        return "circle.dashed"
+        case .iphone6S:        return "cloud.sun"
+        case .iphone4S:        return "square.dashed"
+        case .mirrorStandard:  return "camera.aperture"
+        case .mirrorPortrait:  return "person.crop.circle"
+        case .mirrorSoft:      return "sun.min"
+        case .film:            return "film"
+        case .filmPolaroid:    return "photo.stack"
+        case .filmCinema:      return "film.stack"
+        case .ccdRetro:        return "sparkles"
+        case .ccdCool:         return "snowflake"
+        case .ccdWarm:         return "sun.max"
         }
     }
 
@@ -2372,41 +2362,198 @@ enum FilterStyle: String, CaseIterable {
             return image
 
         case .natural:
+            // iPhone 15 Pro：中性微暖、高光柔滚降、低反差——「真实肤色、少计算摄影味」
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6300, y: 0)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.0,
+                    "inputBrightness": 0.005,
+                    "inputContrast": 1.0
+                ])
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.01),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.26),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.52),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.76),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.96)
+                ])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.04])
+                .cropped(to: extent)
+
+        case .fresh:
+            // iPhone 13 Pro：Photonic Engine 的深对比路线——黑场下压、略冷、饱和抬一档
+            return image
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.08,
+                    "inputBrightness": 0.0,
+                    "inputContrast": 1.12
+                ])
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.02),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.22),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.48),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.77),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.98)
+                ])
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6700, y: 0)
+                ])
+                .cropped(to: extent)
+
+        case .cream:
+            // iPhone XS Max：老 HDR 的暖黄味——明显偏暖 + 低反差 + 轻光晕
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 5400, y: 6)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.04,
+                    "inputBrightness": 0.04,
+                    "inputContrast": 0.97
+                ])
+                .applyingFilter("CIBloom", parameters: ["inputIntensity": 0.12, "inputRadius": 6.0])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.05])
+                .cropped(to: extent)
+
+        case .iphoneXR:
+            // iPhone XR：暖肤透亮、柔白轻晕——单摄大底的奶油感
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6150, y: 0)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.03,
+                    "inputBrightness": 0.012,
+                    "inputContrast": 0.97
+                ])
+                .applyingFilter("CIBloom", parameters: ["inputIntensity": 0.08, "inputRadius": 5.0])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.05])
+                .cropped(to: extent)
+
+        case .iphone8Plus:
+            // iPhone 8 Plus：明亮通透、中性略冷——老旗舰直出的干净白平衡
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6600, y: 0)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.03,
+                    "inputBrightness": 0.008,
+                    "inputContrast": 1.02
+                ])
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.01),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.24),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.5),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.77),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.97)
+                ])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.03])
+                .cropped(to: extent)
+
+        case .iphoneSE:
+            // iPhone SE：亮而薄、低反差——小底直出的轻快空气感
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6400, y: 0)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.0,
+                    "inputBrightness": 0.01,
+                    "inputContrast": 0.92
+                ])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.02])
+                .cropped(to: extent)
+
+        case .iphone6S:
+            // iPhone 6S：偏黄略暗、低饱和——上一代传感器的黄调记忆色
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 5700, y: 4)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 0.97,
+                    "inputBrightness": -0.003,
+                    "inputContrast": 1.0
+                ])
+                .cropped(to: extent)
+
+        case .iphone4S:
+            // iPhone 4S：灰雾褪色、抬黑低饱和——早期小传感器的雾面质感
             return image
                 .applyingFilter("CITemperatureAndTint", parameters: [
                     "inputNeutral": CIVector(x: 6500, y: 0),
                     "inputTargetNeutral": CIVector(x: 6000, y: 0)
                 ])
-                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.06])
-                .cropped(to: extent)
-
-        case .fresh:
-            return image
                 .applyingFilter("CIColorControls", parameters: [
-                    "inputSaturation": 1.12,
-                    "inputBrightness": 0.04,
-                    "inputContrast": 1.06
+                    "inputSaturation": 0.88,
+                    "inputBrightness": -0.01,
+                    "inputContrast": 1.04
                 ])
-                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.10])
-                .applyingFilter("CITemperatureAndTint", parameters: [
-                    "inputNeutral": CIVector(x: 6500, y: 0),
-                    "inputTargetNeutral": CIVector(x: 6250, y: 0)
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.05),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.27),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.5),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.73),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.94)
                 ])
                 .cropped(to: extent)
 
-        case .cream:
+        case .mirrorStandard:
+            // 微单标准：轻压饱和换干净肤色，抬黑 + 顶部收在 0.97 防高光钳平
             return image
-                .applyingFilter("CITemperatureAndTint", parameters: [
-                    "inputNeutral": CIVector(x: 6500, y: 0),
-                    "inputTargetNeutral": CIVector(x: 5200, y: 8)
-                ])
                 .applyingFilter("CIColorControls", parameters: [
-                    "inputSaturation": 1.02,
-                    "inputBrightness": 0.03,
-                    "inputContrast": 0.96
+                    "inputSaturation": 0.94,
+                    "inputBrightness": 0.02,
+                    "inputContrast": 1.08
                 ])
-                .applyingFilter("CIBloom", parameters: ["inputIntensity": 0.15, "inputRadius": 6.0])
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.02),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.26),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.52),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.76),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.97)
+                ])
                 .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.05])
+                .cropped(to: extent)
+
+        case .mirrorPortrait:
+            // 微单人像：向暖肤偏 + 提亮低反差，让人物从背景里「浮」出来
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6200, y: 4)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.03,
+                    "inputBrightness": 0.05,
+                    "inputContrast": 0.97
+                ])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.08])
+                .cropped(to: extent)
+
+        case .mirrorSoft:
+            // 微单柔和：奶雾低反差 + 轻光晕，走奶油质感的轻档
+            return image
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 0.92,
+                    "inputBrightness": 0.06,
+                    "inputContrast": 0.93
+                ])
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6300, y: 2)
+                ])
+                .applyingFilter("CIBloom", parameters: ["inputIntensity": 0.12, "inputRadius": 7.0])
                 .cropped(to: extent)
 
         case .film:
@@ -2424,6 +2571,91 @@ enum FilterStyle: String, CaseIterable {
                     "inputNeutral": CIVector(x: 6500, y: 0),
                     "inputTargetNeutral": CIVector(x: 5800, y: 6)
                 ])
+                .cropped(to: extent)
+
+        case .filmPolaroid:
+            // 拍立得：CIPhotoEffectInstant 自带相纸偏色，再抬黑压顶制造「褪尽」的相纸感
+            return image
+                .applyingFilter("CIPhotoEffectInstant")
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.08),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.30),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.55),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.77),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.94)
+                ])
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 5900, y: 5)
+                ])
+                .cropped(to: extent)
+
+        case .filmCinema:
+            // 电影机：整体偏冷青 + 高反差，顶部收到 0.97 防真机亮部钳平成片
+            return image
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 0.88,
+                    "inputBrightness": -0.01,
+                    "inputContrast": 1.12
+                ])
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.05),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.23),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.47),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.78),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.97)
+                ])
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 7000, y: -6)
+                ])
+                .cropped(to: extent)
+
+        case .ccdRetro:
+            // 复古CCD：老数码过曝味——高饱和 + 提亮 + 抬中间调
+            return image
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.22,
+                    "inputBrightness": 0.07,
+                    "inputContrast": 1.05
+                ])
+                .applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0.04),
+                    "inputPoint1": CIVector(x: 0.25, y: 0.24),
+                    "inputPoint2": CIVector(x: 0.5, y: 0.54),
+                    "inputPoint3": CIVector(x: 0.75, y: 0.80),
+                    "inputPoint4": CIVector(x: 1.0, y: 0.98)
+                ])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.12])
+                .cropped(to: extent)
+
+        case .ccdCool:
+            // 冷调：蓝紫罩，CCD 白平衡偏科的观感
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 7600, y: 10)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.06,
+                    "inputBrightness": 0.04,
+                    "inputContrast": 1.06
+                ])
+                .cropped(to: extent)
+
+        case .ccdWarm:
+            // 暖黄：黄绿罩（负 tint 向绿偏），室内灯老照片味
+            return image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 5100, y: -4)
+                ])
+                .applyingFilter("CIColorControls", parameters: [
+                    "inputSaturation": 1.10,
+                    "inputBrightness": 0.05,
+                    "inputContrast": 0.98
+                ])
+                .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.06])
                 .cropped(to: extent)
         }
     }

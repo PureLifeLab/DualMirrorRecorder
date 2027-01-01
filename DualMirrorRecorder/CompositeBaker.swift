@@ -4,7 +4,7 @@ import CoreImage
 import UIKit
 import Photos
 
-/// 单次编码合成器：把「后置主画面 + 前置人像」两路视频，连同美颜 / 滤镜 / 抠像背景、
+/// 单次编码合成器：把「后置主画面 + 前置人像」两路视频，连同美颜 / 滤镜、
 /// 字幕烧录、水印，一并烘进一个 AVAssetWriter 会话，一次编码直接产出成片。
 ///
 /// 替代原先「先 EffectBaker 烘自拍路 → 再 VideoCompositor 用 AVAssetExportSession 合成
@@ -48,7 +48,7 @@ struct CompositeBaker {
     /// 单次编码产出合成成片。
     /// - Parameters:
     ///   - mainURL: 后置主画面（铺满 / 底图，不施美颜）
-    ///   - overlayURL: 前置人像路（施加美颜 / 滤镜 / 抠像，作为小窗或分屏）
+    ///   - overlayURL: 前置人像路（施加美颜 / 滤镜，作为小窗或分屏）
     ///   - layout: 布局
     ///   - outputSize: 目标分辨率（应已为偶数）
     ///   - settings: 人像路要烘入的美颜 / 滤镜 / 背景快照
@@ -61,6 +61,10 @@ struct CompositeBaker {
         mainURL: URL,
         overlayURL: URL,
         layout: Layout,
+        frame: PiPFrameStyle = .classic,
+        frameColor: PiPFrameColor = .original,
+        pipCorner: DualPreviewContainer.PiPCorner = .topRight,
+        pipAnchor: CGPoint? = nil,
         outputSize: CGSize,
         settings: BeautyFilterManager.Settings,
         applyEffects: Bool,
@@ -83,6 +87,12 @@ struct CompositeBaker {
 
         let mainTransform = try await mainTrack.load(.preferredTransform)
         let overlayTransform = try await overlayTrack.load(.preferredTransform)
+        // 真机 AVAssetReader 输出的 BGRA 缓冲不携带色彩附件（宿主 macOS 会带），
+        // CIImage(cvPixelBuffer:) 得到的 colorSpace 为 nil → CI 把 HLG 数值当工作空间线性值，
+        // 渲染到 sRGB 时整体被提亮发白（实测成片 meanLuma 238 vs 正确 SDR ~155）。
+        // 从轨道 format description 读源传输函数，显式挂到 CIImage 上，让 CI 正常做 HLG→sRGB。
+        let mainSourceColorSpace = await CompositeBaker.sourceColorSpace(of: mainTrack)
+        let overlaySourceColorSpace = await CompositeBaker.sourceColorSpace(of: overlayTrack)
         let mainDuration = try await mainAsset.load(.duration)
         let overlayDuration = try await overlayAsset.load(.duration)
 
@@ -144,6 +154,12 @@ struct CompositeBaker {
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: outW,
             AVVideoHeightKey: outH,
+            // 成片固定 SDR BT.709：渲染端已转 SDR（见 renderForExport），这里显式打标签，避免播放器误判色域。
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: bitrate,
                 AVVideoMaxKeyFrameIntervalKey: 60,
@@ -240,8 +256,14 @@ struct CompositeBaker {
                     renderer: renderer,
                     mainTransform: mainTransform,
                     overlayTransform: overlayTransform,
+                    mainSourceColorSpace: mainSourceColorSpace,
+                    overlaySourceColorSpace: overlaySourceColorSpace,
                     duration: duration,
                     layout: layout,
+                    frame: frame,
+                    frameColor: frameColor,
+                    pipCorner: pipCorner,
+                    pipAnchor: pipAnchor,
                     canvas: canvas,
                     settings: settings,
                     needsProcessing: needsProcessing,
@@ -305,24 +327,135 @@ struct CompositeBaker {
 
     /// 依据布局把主画面 / 人像叠到输出画布上（CIImage，原点在左下）。
     static func buildComposite(
-        main: CIImage, overlay: CIImage?, layout: Layout, canvas: CGSize
+        main: CIImage, overlay: CIImage?, layout: Layout, frame: PiPFrameStyle = .classic,
+        frameColor: PiPFrameColor = .original, canvas: CGSize,
+        pipCorner: DualPreviewContainer.PiPCorner = .topRight,
+        pipAnchor: CGPoint? = nil
     ) -> CIImage {
-        let rects = layoutRects(for: layout, canvas: canvas)
+        let rects = layoutRects(for: layout, frame: frame, canvas: canvas, pipCorner: pipCorner, pipAnchor: pipAnchor)
         let mainLayer = aspectFill(main, into: toCIRect(rects.main, canvas: canvas))
         guard let ovl = overlay, let tl = rects.overlay else { return mainLayer }
-        let overlayLayer = aspectFill(ovl, into: toCIRect(tl, canvas: canvas))
+        // 贴纸相框：人像铺满边框内的照片区（保持源比例零裁切，脸部完整），再叠整窗的边环 + 装饰位图
+        if layout == .pictureInPicture, frame.isSticker {
+            let g = frame.frameLayout(in: tl)
+            var overlayLayer = aspectFill(ovl, into: toCIRect(g.photo, canvas: canvas))
+            if let art = frameArtImage(for: frame, size: tl.size, color: frameColor) {
+                let origin = toCIRect(tl, canvas: canvas).origin
+                let artCI = CIImage(cgImage: art)
+                    .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+                overlayLayer = artCI.composited(over: overlayLayer)
+            }
+            return overlayLayer.composited(over: mainLayer)
+        }
+        var overlayLayer = aspectFill(ovl, into: toCIRect(tl, canvas: canvas))
+        // 纯色/双线相框：人像按圆角 mask 裁形，再叠描边（经典/无框维持现状直角）
+        if layout == .pictureInPicture, frame.bakesFrame {
+            let origin = toCIRect(tl, canvas: canvas).origin
+            if let mask = frameMaskImage(for: frame, size: tl.size) {
+                let maskCI = CIImage(cgImage: mask)
+                    .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+                overlayLayer = overlayLayer.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputMaskImageKey: maskCI,
+                    kCIInputBackgroundImageKey: CIImage.empty()
+                ])
+            }
+            if let border = frameBorderImage(for: frame, size: tl.size, color: frameColor) {
+                let borderCI = CIImage(cgImage: border)
+                    .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+                overlayLayer = borderCI.composited(over: overlayLayer)
+            }
+        }
         return overlayLayer.composited(over: mainLayer)
     }
 
+    // MARK: - PiP frame bitmaps (mask / border, cached per style+size)
+
+    private static var frameImageCache: [String: CGImage] = [:]
+    private static let frameCacheLock = NSLock()
+
+    private static func cachedFrameImage(key: String, _ make: () -> CGImage?) -> CGImage? {
+        frameCacheLock.lock()
+        defer { frameCacheLock.unlock() }
+        if let hit = frameImageCache[key] { return hit }
+        guard let img = make() else { return nil }
+        frameImageCache[key] = img
+        return img
+    }
+
+    /// 贴纸相框整窗位图（边环 + 外伸装饰 + 白色内细线，中间镂空）
+    static func frameArtImage(for style: PiPFrameStyle, size: CGSize, color: PiPFrameColor = .original) -> CGImage? {
+        let key = "art|\(style.rawValue)|\(color.rawValue)|\(Int(size.width))x\(Int(size.height))"
+        return cachedFrameImage(key: key) {
+            PiPFrameArt.renderImage(style: style, color: style.borderUIColor(color), size: size, scale: 1)
+        }
+    }
+
+    static func frameMaskImage(for style: PiPFrameStyle, size: CGSize) -> CGImage? {
+        let key = "mask|\(style.rawValue)|\(Int(size.width))x\(Int(size.height))"
+        return cachedFrameImage(key: key) {
+            guard let ctx = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height),
+                bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            // 位图上下文是左下原点，路径按左上原点设计 → 翻转一次保持与预览同向
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.addPath(style.path(in: CGRect(origin: .zero, size: size)))
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fillPath()
+            return ctx.makeImage()
+        }
+    }
+
+    static func frameBorderImage(for style: PiPFrameStyle, size: CGSize, color: PiPFrameColor = .original) -> CGImage? {
+        let key = "border|\(style.rawValue)|\(color.rawValue)|\(Int(size.width))x\(Int(size.height))"
+        return cachedFrameImage(key: key) {
+            guard let ctx = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height),
+                bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+            let line = style.borderLineWidth(for: size.width)
+            ctx.setStrokeColor(style.borderUIColor(color).cgColor)
+            ctx.setLineWidth(line)
+            ctx.setLineJoin(.round)
+            ctx.addPath(style.path(in: CGRect(origin: .zero, size: size).insetBy(dx: line / 2, dy: line / 2)))
+            ctx.strokePath()
+            if let inner = style.doubleLineInnerPath(in: CGRect(origin: .zero, size: size)) {
+                ctx.setLineWidth(max(1.5, line * 0.5))
+                ctx.addPath(inner)
+                ctx.strokePath()
+            }
+            return ctx.makeImage()
+        }
+    }
+
     /// 在「左上原点」的直觉坐标里给出主画面 / 人像的目标矩形（视频合成与拍照共用同一套几何）。
-    static func layoutRects(for layout: Layout, canvas: CGSize) -> (main: CGRect, overlay: CGRect?) {
+    static func layoutRects(for layout: Layout, frame: PiPFrameStyle = .classic, canvas: CGSize,
+                            pipCorner: DualPreviewContainer.PiPCorner = .topRight,
+                            pipAnchor: CGPoint? = nil) -> (main: CGRect, overlay: CGRect?) {
         switch layout {
         case .pictureInPicture:
-            let pipW = canvas.width * 0.3
-            let pipH = pipW * (16.0 / 9.0)
+            let pipW = canvas.width * frame.pipWidthRatio
+            // 贴纸款整窗含装饰外伸；其余款式 = 16:9
+            let pipH = frame.frameHeight(forWidth: pipW)
             let margin: CGFloat = 20
+            // 自由锚点：预览小窗中心比例直接映射到画布中心，再夹回边距内；nil 回退四角摆放。
+            let px: CGFloat, py: CGFloat
+            if let anchor = pipAnchor, canvas.width > pipW + 2 * margin, canvas.height > pipH + 2 * margin {
+                px = min(max(anchor.x * canvas.width - pipW / 2, margin), canvas.width - pipW - margin)
+                py = min(max(anchor.y * canvas.height - pipH / 2, margin), canvas.height - pipH - margin)
+            } else {
+                px = (pipCorner == .topLeft || pipCorner == .bottomLeft) ? margin : canvas.width - pipW - margin
+                py = (pipCorner == .bottomLeft || pipCorner == .bottomRight) ? canvas.height - pipH - margin : margin
+            }
             return (CGRect(origin: .zero, size: canvas),
-                    CGRect(x: canvas.width - pipW - margin, y: margin, width: pipW, height: pipH))
+                    CGRect(x: px, y: py, width: pipW, height: pipH))
         case .splitHorizontal:
             let half = canvas.width / 2
             return (CGRect(x: 0, y: 0, width: half, height: canvas.height),
@@ -367,8 +500,18 @@ struct CompositeBaker {
     /// `preferredTransform` 是 AVFoundation 在「左上原点、Y 向下」坐标系里定义的，而
     /// CIImage 是「左下原点、Y 向上」。直接把 preferredTransform 套到 CIImage 上并不等价，
     /// 竖屏（90°）素材会整体旋转 180°——预览正常、成片却倒立。这里先换算到 CI 坐标系。
-    private static func uprightCIImage(from buffer: CVImageBuffer, transform: CGAffineTransform) -> CIImage? {
-        let ci = CIImage(cvPixelBuffer: buffer)
+    /// `sourceColorSpace` 非 nil 时显式标注源帧色域（真机 AVAssetReader 缓冲不带色彩附件）。
+    private static func uprightCIImage(
+        from buffer: CVImageBuffer,
+        transform: CGAffineTransform,
+        sourceColorSpace: CGColorSpace? = nil
+    ) -> CIImage? {
+        let ci: CIImage
+        if let sourceColorSpace = sourceColorSpace {
+            ci = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: sourceColorSpace])
+        } else {
+            ci = CIImage(cvPixelBuffer: buffer)
+        }
         let size = ci.extent.size
         guard size.width > 0, size.height > 0 else { return nil }
         let oriented = transform.isIdentity
@@ -379,6 +522,19 @@ struct CompositeBaker {
             return oriented.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
         }
         return oriented
+    }
+
+    /// 从轨道 format description 解析源色彩空间：设备录制的 H.264 是 HLG（BT.2020/arib-std-b67），
+    /// 需要以 CGColorSpace.itur_2100_HLG 显式标注；SDR 轨道返回 nil（沿用默认）。
+    static func sourceColorSpace(of track: AVAssetTrack) async -> CGColorSpace? {
+        guard let fds = try? await track.load(.formatDescriptions),
+              let fd = fds.first as CMFormatDescription? else { return nil }
+        let ext = CMFormatDescriptionGetExtensions(fd) as? [String: Any]
+        let tf = ext?[kCVImageBufferTransferFunctionKey as String] as? String
+        if tf == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) {
+            return CGColorSpace(name: CGColorSpace.itur_2100_HLG)
+        }
+        return nil
     }
 
     /// 把 AVFoundation 的 `preferredTransform`（Y 向下）换算为等价的 CIImage 变换（Y 向上）：
@@ -575,8 +731,14 @@ struct CompositeBaker {
         private let renderer: ExportRendererBox
         private let mainTransform: CGAffineTransform
         private let overlayTransform: CGAffineTransform
+        private let mainSourceColorSpace: CGColorSpace?
+        private let overlaySourceColorSpace: CGColorSpace?
         private let duration: CMTime
         private let layout: Layout
+        private let frame: PiPFrameStyle
+        private let frameColor: PiPFrameColor
+        private let pipCorner: DualPreviewContainer.PiPCorner
+        private let pipAnchor: CGPoint?
         private let canvas: CGSize
         private let settings: BeautyFilterManager.Settings
         private let needsProcessing: Bool
@@ -604,8 +766,14 @@ struct CompositeBaker {
             renderer: ExportRendererBox,
             mainTransform: CGAffineTransform,
             overlayTransform: CGAffineTransform,
+            mainSourceColorSpace: CGColorSpace?,
+            overlaySourceColorSpace: CGColorSpace?,
             duration: CMTime,
             layout: Layout,
+            frame: PiPFrameStyle,
+            frameColor: PiPFrameColor,
+            pipCorner: DualPreviewContainer.PiPCorner,
+            pipAnchor: CGPoint?,
             canvas: CGSize,
             settings: BeautyFilterManager.Settings,
             needsProcessing: Bool,
@@ -628,8 +796,14 @@ struct CompositeBaker {
             self.renderer = renderer
             self.mainTransform = mainTransform
             self.overlayTransform = overlayTransform
+            self.mainSourceColorSpace = mainSourceColorSpace
+            self.overlaySourceColorSpace = overlaySourceColorSpace
             self.duration = duration
             self.layout = layout
+            self.frame = frame
+            self.frameColor = frameColor
+            self.pipCorner = pipCorner
+            self.pipAnchor = pipAnchor
             self.canvas = canvas
             self.settings = settings
             self.needsProcessing = needsProcessing
@@ -647,7 +821,8 @@ struct CompositeBaker {
             while overlayReader.status == .reading, let s = overlayOut.copyNextSampleBuffer() {
                 let t = CMSampleBufferGetPresentationTimeStamp(s)
                 if let ib = CMSampleBufferGetImageBuffer(s),
-                   let ci = CompositeBaker.uprightCIImage(from: ib, transform: overlayTransform) {
+                   let ci = CompositeBaker.uprightCIImage(from: ib, transform: overlayTransform,
+                                                          sourceColorSpace: overlaySourceColorSpace) {
                     return (frame: ci, pts: t)
                 }
             }
@@ -656,65 +831,81 @@ struct CompositeBaker {
 
         func run() {
             while !videoDone, videoInput.isReadyForMoreMediaData {
-                guard !runState.timedOut, mainReader.status == .reading else {
-                    finishVideo()
-                    return
-                }
-                guard let m = mainOut.copyNextSampleBuffer() else {
-                    finishVideo()
-                    return
-                }
-                let pts = CMSampleBufferGetPresentationTimeStamp(m)
-                if firstMainPTS == nil { firstMainPTS = pts }
-                if CMTimeCompare(pts, duration) > 0 {
-                    finishVideo()
-                    return
-                }
-                guard let mib = CMSampleBufferGetImageBuffer(m),
-                      let mainCI = CompositeBaker.uprightCIImage(from: mib, transform: mainTransform) else { continue }
-
-                // 推进人像到 <= pts 的最近一帧（两路帧率不一致时保持上一帧）。
-                overlaySequencer.advance(mainTime: CMTimeSubtract(pts, firstMainPTS ?? .zero)) {
-                    nextOverlayFrame()
-                }
-
-                let overlayCI: CIImage?
-                if let h = overlaySequencer.held {
-                    overlayCI = needsProcessing
-                        ? renderer.manager.processImageForExport(h.frame, settings: settings)
-                        : h.frame
-                } else {
-                    overlayCI = nil
-                }
-
-                let composited = CompositeBaker.buildComposite(
-                    main: mainCI, overlay: overlayCI, layout: layout, canvas: canvas
-                )
-                guard let outPB = CompositeBaker.allocateBuffer(from: pixelAdapter) else { continue }
-                renderer.manager.renderForExport(composited.cropped(to: CGRect(origin: .zero, size: canvas)), to: outPB)
-
-                let seconds = CMTimeGetSeconds(pts)
-                if hasCaptions || hasWatermark {
-                    CompositeBaker.drawOverlays(
-                        seconds: seconds,
-                        captions: hasCaptions ? captions : [],
-                        watermark: watermark,
-                        showBranding: showBranding,
-                        into: outPB,
-                        size: canvas
-                    )
-                }
-                if !pixelAdapter.append(outPB, withPresentationTime: pts) {
-                    runState.markAppendFailed()
-                    finishVideo()
-                    return
-                }
-                runState.recordLastTime(pts)
-
-                if totalSeconds > 0 {
-                    progress(min(1.0, max(0, seconds / totalSeconds)))
-                }
+                // 必须逐帧排空 autorelease 池：本循环跑在自建串行队列上，
+                // 不排空则逐帧 CoreImage/物化中间产物在线程上累积，
+                // 实测合成期常驻可涨到 3.4GB，触发 Jetsam per-process-limit 杀进程。
+                let keepGoing = autoreleasepool { step() }
+                if !keepGoing { return }
             }
+        }
+
+        private func step() -> Bool {
+            guard !runState.timedOut, mainReader.status == .reading else {
+                finishVideo()
+                return false
+            }
+            guard let m = mainOut.copyNextSampleBuffer() else {
+                finishVideo()
+                return false
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(m)
+            if firstMainPTS == nil { firstMainPTS = pts }
+            if CMTimeCompare(pts, duration) > 0 {
+                finishVideo()
+                return false
+            }
+            guard let mib = CMSampleBufferGetImageBuffer(m),
+                  let mainCI = CompositeBaker.uprightCIImage(from: mib, transform: mainTransform,
+                                                             sourceColorSpace: mainSourceColorSpace) else { return true }
+            // 真机实测：mainCI 标了 HLG 但 buildComposite 后 composited.colorSpace 变 nil，
+            // renderForExport 的 sRGB 输出不再触发 HLG→sRGB 转换（成片偏亮 outLuma 165 vs 正确 ~105）。
+            // 合成前先把每路源帧物化成 sRGB，合成图即恒为 sRGB。
+            let mainSDR = renderer.manager.materializeForExport(mainCI)
+
+            // 推进人像到 <= pts 的最近一帧（两路帧率不一致时保持上一帧）。
+            overlaySequencer.advance(mainTime: CMTimeSubtract(pts, firstMainPTS ?? .zero)) {
+                nextOverlayFrame()
+            }
+
+            let overlayCI: CIImage?
+            if let h = overlaySequencer.held {
+                overlayCI = needsProcessing
+                    ? renderer.manager.processImageForExport(h.frame, settings: settings)
+                    : h.frame
+            } else {
+                overlayCI = nil
+            }
+            let overlaySDR = overlayCI.map { renderer.manager.materializeForExport($0) }
+
+            let composited = CompositeBaker.buildComposite(
+                main: mainSDR, overlay: overlaySDR, layout: layout, frame: frame, frameColor: frameColor, canvas: canvas,
+                pipCorner: pipCorner, pipAnchor: pipAnchor
+            )
+            guard let outPB = CompositeBaker.allocateBuffer(from: pixelAdapter) else { return true }
+            renderer.manager.renderForExport(composited.cropped(to: CGRect(origin: .zero, size: canvas)), to: outPB)
+
+            let seconds = CMTimeGetSeconds(pts)
+            if hasCaptions || hasWatermark {
+                CompositeBaker.drawOverlays(
+                    seconds: seconds,
+                    captions: hasCaptions ? captions : [],
+                    watermark: watermark,
+                    showBranding: showBranding,
+                    into: outPB,
+                    size: canvas
+                )
+            }
+            if !pixelAdapter.append(outPB, withPresentationTime: pts) {
+                runState.markAppendFailed()
+                finishVideo()
+                return false
+            }
+            runState.recordLastTime(pts)
+
+            if totalSeconds > 0 {
+                progress(min(1.0, max(0, seconds / totalSeconds)))
+            }
+            return true
         }
 
         private func finishVideo() {
@@ -908,7 +1099,7 @@ struct CompositeBaker {
 
 // MARK: - 双摄拍照合成器
 
-/// 把两路摄像头最近一帧按当前布局合成为一张照片（可叠加人像美颜 / 滤镜 / 精修 / 抠像背景、
+/// 把两路摄像头最近一帧按当前布局合成为一张照片（可叠加人像美颜 / 滤镜 / 精修、
 /// 自定义水印与免费角标），并保存到系统相册。几何与绘制复用 CompositeBaker，保证照片与成片一致。
 enum PhotoComposer {
 
@@ -935,8 +1126,11 @@ enum PhotoComposer {
     }
 
     /// 左上原点坐标系下主画面 / 人像的目标矩形（直接复用 CompositeBaker 的布局几何）。
-    static func layoutRects(layout: RecordingLayout, canvas: CGSize) -> (main: CGRect, overlay: CGRect?) {
-        CompositeBaker.layoutRects(for: compositeLayout(for: layout), canvas: canvas)
+    static func layoutRects(layout: RecordingLayout, frame: PiPFrameStyle = .classic, canvas: CGSize,
+                            pipCorner: DualPreviewContainer.PiPCorner = .topRight,
+                            pipAnchor: CGPoint? = nil) -> (main: CGRect, overlay: CGRect?) {
+        CompositeBaker.layoutRects(for: compositeLayout(for: layout), frame: frame, canvas: canvas,
+                                   pipCorner: pipCorner, pipAnchor: pipAnchor)
     }
 
     private static let renderContext: CIContext = CIContext(options: nil)
@@ -962,7 +1156,11 @@ enum PhotoComposer {
         beautySettings: BeautyFilterManager.Settings,
         beauty: BeautyFilterManager,
         watermark: CompositeBaker.Watermark?,
-        showBranding: Bool
+        showBranding: Bool,
+        frame: PiPFrameStyle = .classic,
+        frameColor: PiPFrameColor = .original,
+        pipCorner: DualPreviewContainer.PiPCorner = .topRight,
+        pipAnchor: CGPoint? = nil
     ) -> CGImage? {
         guard canvas.width >= 1, canvas.height >= 1 else { return nil }
 
@@ -983,7 +1181,11 @@ enum PhotoComposer {
             main: mainImage,
             overlay: overlayImage,
             layout: compositeLayout(for: layout),
-            canvas: canvas
+            frame: frame,
+            frameColor: frameColor,
+            canvas: canvas,
+            pipCorner: pipCorner,
+            pipAnchor: pipAnchor
         )
 
         let width = Int(canvas.width.rounded())
@@ -1106,6 +1308,26 @@ enum PhotoComposer {
         }
         ctx.flush()
         return ctx.makeImage()
+    }
+
+    /// 直接把 ISP 原始 JPEG 数据写入系统相册（保留 Display P3 / EXIF 方向，不经重编码）。
+    static func savePhotoDataToLibrary(_ data: Data, completion: @escaping (Result<Void, Error>) -> Void) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                completion(.failure(SaveError.permissionDenied))
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .photo, data: data, options: nil)
+            }) { success, error in
+                if success {
+                    completion(.success(()))
+                } else {
+                    completion(.failure(error ?? SaveError.saveFailed))
+                }
+            }
+        }
     }
 
     /// 仅申请「添加照片」权限并把照片写入系统相册。

@@ -326,3 +326,151 @@ final class CaptionManager {
         return seconds.isFinite && seconds > 0 ? seconds : 0
     }
 }
+
+// MARK: - 录制期实时字幕（流式端侧识别）
+
+/// 录制期流式端侧识别：把采集会话的音频帧实时喂给 SFSpeechRecognizer，
+/// partial 文本回调到主线程用于取景页实时字幕。
+///
+/// 与离线 `CaptionManager.transcribe` 的分工：离线路径仍负责录制结束后把字幕烧入成片；
+/// 这里只负责录制过程中的屏幕实时显示。单次流式任务有时长上限/异常结束，仍在录制时自动续开新任务。
+final class LiveCaptionStream: @unchecked Sendable {
+    static let shared = LiveCaptionStream()
+
+    private let lock = NSRecursiveLock()
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var active = false
+    private var onText: ((String) -> Void)?
+    private var restartTimestamps: [Date] = []
+
+    static var hasSpeechAuthorization: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .authorized
+    }
+
+    static var isSpeechAuthorizationUndetermined: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .notDetermined
+    }
+
+    /// 启动流式端侧识别。授权不足 / 设备不支持端侧识别时返回 false。
+    /// - Parameter onText: partial 文本回调（已切主线程）
+    @discardableResult
+    func start(language: CaptionLanguage, onText: @escaping (String) -> Void) -> Bool {
+        let systemPreferred = Locale.preferredLanguages.first ?? "en-US"
+        let localeID = language.resolvedLocaleIdentifier(systemPreferred: systemPreferred)
+        guard Self.hasSpeechAuthorization,
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeID)),
+              recognizer.isAvailable,
+              recognizer.supportsOnDeviceRecognition else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        stopLocked()
+        self.recognizer = recognizer
+        self.onText = onText
+        restartTimestamps.removeAll()
+        active = true
+        return beginLocked()
+    }
+
+    /// 喂入音频采样缓冲（AVCaptureAudioDataOutput 的 delegate 队列调用，非主线程）。
+    func append(_ sampleBuffer: CMSampleBuffer) {
+        lock.lock()
+        let req = active ? request : nil
+        lock.unlock()
+        req?.appendAudioSampleBuffer(sampleBuffer)
+    }
+
+    /// 停止识别并释放状态。
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        stopLocked()
+    }
+
+    private func stopLocked() {
+        active = false
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        recognizer = nil
+        onText = nil
+    }
+
+    @discardableResult
+    private func beginLocked() -> Bool {
+        guard active, let recognizer = recognizer else { return false }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        req.taskHint = .dictation
+        request = req
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            self?.handle(result: result, error: error)
+        }
+        return true
+    }
+
+    private func handle(result: SFSpeechRecognitionResult?, error: Error?) {
+        var text: String?
+        var callback: ((String) -> Void)?
+        var finished = false
+        var giveUp = false
+
+        lock.lock()
+        if active {
+            callback = onText
+            if let result = result {
+                text = result.bestTranscription.formattedString
+                if result.isFinal { finished = true }
+            } else if error != nil {
+                finished = true
+            }
+            if finished {
+                task?.cancel()
+                task = nil
+                request = nil
+                if exceededRestartBudgetLocked() { giveUp = true }
+            }
+        }
+        lock.unlock()
+
+        if let text = text, !text.isEmpty, let callback = callback {
+            DispatchQueue.main.async { callback(text) }
+        }
+        guard finished else { return }
+        if giveUp {
+            // 短时间内连续异常：放弃本次实时字幕，避免死循环；成片仍走离线转写。
+            lock.lock()
+            if active { stopLocked() }
+            lock.unlock()
+            return
+        }
+        // 单次流式任务有时长上限（约 1 分钟），结束后立刻续开新任务，长录制字幕不断。
+        lock.lock()
+        if active, task == nil { _ = beginLocked() }
+        lock.unlock()
+    }
+
+    private func exceededRestartBudgetLocked() -> Bool {
+        let now = Date()
+        restartTimestamps = restartTimestamps.filter { now.timeIntervalSince($0) < 15 }
+        restartTimestamps.append(now)
+        return restartTimestamps.count > 4
+    }
+}
+
+/// 采集会话的音频采样缓冲 → 流式字幕。独立 delegate 对象，避免与视频帧 delegate 混用。
+final class CaptionAudioTap: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    static let shared = CaptionAudioTap(stream: .shared)
+    let queue = DispatchQueue(label: "com.miduo.DualMirrorRecorder.captionAudio")
+    private let stream: LiveCaptionStream
+    init(stream: LiveCaptionStream) { self.stream = stream }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        stream.append(sampleBuffer)
+    }
+}

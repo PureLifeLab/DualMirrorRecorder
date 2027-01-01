@@ -59,7 +59,13 @@ class DualPreviewContainer: UIView {
     private var currentLayout: RecordingLayout = .pictureInPicture
     private var isSingleMode = false
     private var pipCorner: PiPCorner = .topRight
+    // 自由定位锚点（小窗中心相对容器 bounds 的比例）；拖拽实时写入，nil = 未移动过、按角落摆放。
+    private var pipAnchorRatio: CGPoint?
     private let focusIndicator = UIView()
+    private let pipBorderLayer = CAShapeLayer()
+    private let pipInnerBorderLayer = CAShapeLayer()
+    private let pipArtLayer = CALayer()
+    private var pipArtCacheKey = ""
     private let watermarkLayer = CATextLayer()
     private var watermarkTimer: Timer?
 
@@ -95,7 +101,11 @@ class DualPreviewContainer: UIView {
 
     @objc private func handleSettingsChanged() {
         DispatchQueue.main.async { [weak self] in
-            self?.updateWatermark()
+            guard let self else { return }
+            self.updateWatermark()
+            if !self.isSingleMode, self.currentLayout == .pictureInPicture {
+                self.layoutPictureInPicture()
+            }
         }
     }
 
@@ -104,12 +114,25 @@ class DualPreviewContainer: UIView {
         mainPreview.clipsToBounds = true
         addSubview(mainPreview)
 
-        pipPreview.backgroundColor = .darkGray
+        pipPreview.backgroundColor = .clear
         pipPreview.clipsToBounds = true
         pipPreview.layer.cornerRadius = 8
         pipPreview.layer.borderWidth = 2
         pipPreview.layer.borderColor = UIColor.white.withAlphaComponent(0.6).cgColor
         addSubview(pipPreview)
+
+        // 贴纸相框：彩色边环 + 外伸装饰 + 白色内细线（位图绘制，中间镂空露出视频）
+        pipArtLayer.contentsGravity = .resize
+        pipArtLayer.isHidden = true
+        pipPreview.layer.addSublayer(pipArtLayer)
+
+        // 异形相框描边：作为 pipPreview 子层跟随拖拽移动
+        pipBorderLayer.fillColor = UIColor.clear.cgColor
+        pipBorderLayer.isHidden = true
+        pipPreview.layer.addSublayer(pipBorderLayer)
+        pipInnerBorderLayer.fillColor = UIColor.clear.cgColor
+        pipInnerBorderLayer.isHidden = true
+        pipPreview.layer.addSublayer(pipInnerBorderLayer)
 
         // PiP gestures
         let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePiPPan(_:)))
@@ -179,6 +202,10 @@ class DualPreviewContainer: UIView {
     private func layoutSingleCamera() {
         mainPreview.frame = bounds
         mainPreview.layer.cornerRadius = 0
+        pipPreview.layer.mask = nil
+        pipBorderLayer.isHidden = true
+        pipInnerBorderLayer.isHidden = true
+        pipArtLayer.isHidden = true
         pipPreview.isHidden = true
     }
 
@@ -272,46 +299,140 @@ class DualPreviewContainer: UIView {
         mainPreview.frame = bounds
         mainPreview.layer.cornerRadius = 0
 
-        let pipWidth: CGFloat = bounds.width * 0.3
-        let pipHeight: CGFloat = pipWidth * (16.0 / 9.0)
+        let frameStyle = cameraManager?.effectivePipFrame ?? .classic
+        let pipWidth: CGFloat = bounds.width * frameStyle.pipWidthRatio
+        // 贴纸款整窗含装饰外伸；照片区保持 16:9 竖幅（脸部完整有空间）
+        let pipHeight: CGFloat = frameStyle.frameHeight(forWidth: pipWidth)
         let padding: CGFloat = 16  // Keep close to edge
 
         let pipFrame: CGRect
-        switch pipCorner {
-        case .topRight:
-            pipFrame = CGRect(
-                x: bounds.width - pipWidth - padding,
-                y: padding + safeAreaInsets.top + 20,  // Extra 20px below status bar
-                width: pipWidth,
-                height: pipHeight
-            )
-        case .topLeft:
-            pipFrame = CGRect(
-                x: padding,
-                y: padding + safeAreaInsets.top + 20,
-                width: pipWidth,
-                height: pipHeight
-            )
-        case .bottomRight:
-            pipFrame = CGRect(
-                x: bounds.width - pipWidth - padding,
-                y: bounds.height - pipHeight - padding - safeAreaInsets.bottom - 80,  // 80px above bottom controls
-                width: pipWidth,
-                height: pipHeight
-            )
-        case .bottomLeft:
-            pipFrame = CGRect(
-                x: padding,
-                y: bounds.height - pipHeight - padding - safeAreaInsets.bottom - 80,
-                width: pipWidth,
-                height: pipHeight
-            )
+        if let ratio = pipAnchorRatio, bounds.width > 0, bounds.height > 0 {
+            let c = clampedPiPCenter(CGPoint(x: ratio.x * bounds.width, y: ratio.y * bounds.height))
+            pipFrame = CGRect(x: c.x - pipWidth / 2, y: c.y - pipHeight / 2, width: pipWidth, height: pipHeight)
+        } else {
+            switch pipCorner {
+            case .topRight:
+                pipFrame = CGRect(
+                    x: bounds.width - pipWidth - padding,
+                    y: padding + safeAreaInsets.top + 84,  // 顶部控件带（模式开关 + 风格条）之下
+                    width: pipWidth,
+                    height: pipHeight
+                )
+            case .topLeft:
+                pipFrame = CGRect(
+                    x: padding,
+                    y: padding + safeAreaInsets.top + 84,
+                    width: pipWidth,
+                    height: pipHeight
+                )
+            case .bottomRight:
+                pipFrame = CGRect(
+                    x: bounds.width - pipWidth - padding,
+                    y: bounds.height - pipHeight - padding - safeAreaInsets.bottom - 80,  // 80px above bottom controls
+                    width: pipWidth,
+                    height: pipHeight
+                )
+            case .bottomLeft:
+                pipFrame = CGRect(
+                    x: padding,
+                    y: bounds.height - pipHeight - padding - safeAreaInsets.bottom - 80,
+                    width: pipWidth,
+                    height: pipHeight
+                )
+            }
         }
 
         pipPreview.frame = pipFrame
-        pipPreview.layer.cornerRadius = 8
-        pipPreview.layer.borderWidth = 2
+        // 贴纸款视频层铺满照片区（比例 = 源比例，零裁切）；其余款式铺满整窗。
+        // 会话挂载时视频层 frame 用的是挂载时 bounds，尺寸/款式变化后必须跟随，否则露出底色。
+        let layout = frameStyle.frameLayout(in: CGRect(origin: .zero, size: pipFrame.size))
+        let contentFrame = frameStyle.isSticker ? layout.photo : pipPreview.bounds
+        for sub in pipPreview.layer.sublayers ?? []
+        where sub !== pipBorderLayer && sub !== pipInnerBorderLayer && sub !== pipArtLayer {
+            sub.frame = contentFrame
+        }
+        applyPiPFrame(frameStyle)
         pipPreview.isHidden = false
+    }
+
+    /// 按相框样式切换小窗外观：贴纸款走「剪影 mask + 边框位图层」，纯色/双线走描边层，经典/无框走圆角。
+    private func applyPiPFrame(_ style: PiPFrameStyle) {
+        let layer = pipPreview.layer
+        let bounds = pipPreview.bounds
+        if style.isSticker {
+            layer.cornerRadius = 0
+            layer.borderWidth = 0
+            let mask = CAShapeLayer()
+            mask.frame = bounds
+            mask.path = style.silhouettePath(in: bounds)
+            mask.fillColor = UIColor.black.cgColor
+            layer.mask = mask
+
+            let frameColor = cameraManager?.effectivePipFrameColor ?? .original
+            let scale = max(traitCollection.displayScale, 1)
+            let key = "\(style.rawValue)|\(frameColor.rawValue)|\(Int(bounds.width))x\(Int(bounds.height))@\(Int(scale))"
+            if pipArtCacheKey != key {
+                pipArtLayer.contents = PiPFrameArt.renderImage(
+                    style: style, color: style.borderUIColor(frameColor), size: bounds.size, scale: scale
+                )
+                pipArtCacheKey = key
+            }
+            pipArtLayer.frame = bounds
+            pipArtLayer.contentsScale = scale
+            layer.addSublayer(pipArtLayer)  // 保证在视频层之上
+            pipArtLayer.isHidden = false
+            pipBorderLayer.isHidden = true
+            pipBorderLayer.path = nil
+            pipInnerBorderLayer.isHidden = true
+            pipInnerBorderLayer.path = nil
+        } else if style.bakesFrame {
+            layer.mask = nil
+            layer.cornerRadius = 0
+            layer.borderWidth = 0
+            pipArtLayer.isHidden = true
+            pipArtLayer.contents = nil
+
+            let bounds = pipPreview.bounds
+            let mask = CAShapeLayer()
+            mask.frame = bounds
+            mask.path = style.silhouettePath(in: bounds)
+            mask.fillColor = UIColor.black.cgColor
+            layer.mask = mask
+
+            let line = style.borderLineWidth(for: bounds.width)
+            let strokeColor = style.borderUIColor(cameraManager?.effectivePipFrameColor ?? .original).cgColor
+            // 会话重建会 removeAll sublayers，描边层可能被摘除，需重新挂载才能看到换色效果
+            layer.addSublayer(pipBorderLayer)
+            layer.addSublayer(pipInnerBorderLayer)
+            pipBorderLayer.isHidden = false
+            pipBorderLayer.frame = bounds
+            pipBorderLayer.lineWidth = line
+            pipBorderLayer.strokeColor = strokeColor
+            pipBorderLayer.lineJoin = .round
+            pipBorderLayer.path = style.path(in: bounds.insetBy(dx: line / 2, dy: line / 2))
+            if let inner = style.doubleLineInnerPath(in: bounds) {
+                pipInnerBorderLayer.isHidden = false
+                pipInnerBorderLayer.frame = bounds
+                pipInnerBorderLayer.lineWidth = max(1.5, line * 0.5)
+                pipInnerBorderLayer.strokeColor = strokeColor
+                pipInnerBorderLayer.lineJoin = .round
+                pipInnerBorderLayer.path = inner
+            } else {
+                pipInnerBorderLayer.isHidden = true
+                pipInnerBorderLayer.path = nil
+            }
+        } else {
+            layer.mask = nil
+            pipBorderLayer.isHidden = true
+            pipBorderLayer.path = nil
+            pipInnerBorderLayer.isHidden = true
+            pipInnerBorderLayer.path = nil
+            pipArtLayer.isHidden = true
+            pipArtLayer.contents = nil
+            layer.cornerRadius = 8
+            layer.borderWidth = style == .classic ? 2 : 0
+            layer.borderColor = UIColor.white.withAlphaComponent(0.6).cgColor
+        }
     }
 
     private func layoutSplitScreen() {
@@ -334,6 +455,10 @@ class DualPreviewContainer: UIView {
         )
         pipPreview.layer.cornerRadius = 0
         pipPreview.layer.borderWidth = 0
+        pipPreview.layer.mask = nil
+        pipBorderLayer.isHidden = true
+        pipInnerBorderLayer.isHidden = true
+        pipArtLayer.isHidden = true
         pipPreview.isHidden = false
     }
 
@@ -358,6 +483,10 @@ class DualPreviewContainer: UIView {
         )
         pipPreview.layer.cornerRadius = 0
         pipPreview.layer.borderWidth = 0
+        pipPreview.layer.mask = nil
+        pipBorderLayer.isHidden = true
+        pipInnerBorderLayer.isHidden = true
+        pipArtLayer.isHidden = true
         pipPreview.isHidden = false
     }
 
@@ -412,13 +541,17 @@ class DualPreviewContainer: UIView {
 
         switch gesture.state {
         case .changed:
-            pipPreview.center = CGPoint(
+            let moved = CGPoint(
                 x: pipPreview.center.x + translation.x,
                 y: pipPreview.center.y + translation.y
             )
+            pipPreview.center = clampedPiPCenter(moved)
+            updatePiPAnchorRatio()
             gesture.setTranslation(.zero, in: self)
         case .ended:
-            snapToNearestCorner()
+            updatePiPAnchorRatio()
+            pipCorner = nearestCorner(to: pipPreview.center)
+            syncPiPPosition()
         default:
             break
         }
@@ -429,20 +562,36 @@ class DualPreviewContainer: UIView {
         cycleCorner()
     }
 
-    private func snapToNearestCorner() {
-        let center = pipPreview.center
-        let midX = bounds.width / 2
-        let midY = bounds.height / 2
+    // 把中心点夹在可拖拽区内：左右贴边留 16，上避开控件带（safe top + 84），下避开底部按钮（safe bottom + 80）。
+    private func clampedPiPCenter(_ center: CGPoint) -> CGPoint {
+        let frameStyle = cameraManager?.effectivePipFrame ?? .classic
+        let pipWidth = bounds.width * frameStyle.pipWidthRatio
+        let pipHeight = frameStyle.frameHeight(forWidth: pipWidth)
+        let padding: CGFloat = 16
+        let minX = padding + pipWidth / 2
+        let maxX = max(minX, bounds.width - padding - pipWidth / 2)
+        let minY = padding + safeAreaInsets.top + 84 + pipHeight / 2
+        let maxY = max(minY, bounds.height - padding - safeAreaInsets.bottom - 80 - pipHeight / 2)
+        return CGPoint(x: min(max(center.x, minX), maxX), y: min(max(center.y, minY), maxY))
+    }
 
-        if center.x < midX {
-            pipCorner = center.y < midY ? .topLeft : .bottomLeft
-        } else {
-            pipCorner = center.y < midY ? .topRight : .bottomRight
-        }
+    private func updatePiPAnchorRatio() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        pipAnchorRatio = CGPoint(x: pipPreview.center.x / bounds.width, y: pipPreview.center.y / bounds.height)
+    }
 
-        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.5) {
-            self.layoutPictureInPicture()
+    // 合成链路只认锚点：自由位与点按换角都折算成中心比例后同步。
+    private func syncPiPPosition() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        cameraManager?.setPiPAnchor(CGPoint(x: pipPreview.center.x / bounds.width,
+                                            y: pipPreview.center.y / bounds.height))
+    }
+
+    private func nearestCorner(to center: CGPoint) -> PiPCorner {
+        if center.x < bounds.width / 2 {
+            return center.y < bounds.height / 2 ? .topLeft : .bottomLeft
         }
+        return center.y < bounds.height / 2 ? .topRight : .bottomRight
     }
 
     private func cycleCorner() {
@@ -453,8 +602,10 @@ class DualPreviewContainer: UIView {
         case .topLeft: pipCorner = .topRight
         }
 
+        pipAnchorRatio = nil
         UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.5) {
             self.layoutPictureInPicture()
         }
+        syncPiPPosition()
     }
 }

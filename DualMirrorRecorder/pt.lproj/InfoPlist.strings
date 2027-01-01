@@ -6,4 +6,4 @@ CFBundleName = "DualView Camera";
 NSCameraUsageDescription = "Usado para gravar simultaneamente com as duas câmeras, tirar fotos com as duas câmeras e aplicar efeitos de beleza em tempo real. A imagem é processada apenas no dispositivo e nunca é enviada.";
 NSMicrophoneUsageDescription = "Usado para capturar o som ambiente durante a gravação de vídeo; o acesso ocorre apenas quando necessário.";
 NSPhotoLibraryAddUsageDescription = "Usado para salvar as gravações finalizadas e as fotos na sua fototeca.";
-NSSpeechRecognitionUsageDescription = "Usado após a gravação para converter a fala em legendas no dispositivo e incorporá-las ao vídeo. O reconhecimento é totalmente offline; o áudio nunca é enviado.";
+NSSpeechRecognitionUsageDescription = "Usado durante a gravação para mostrar legendas ao vivo na tela e, após a gravação, para converter a fala em legendas no dispositivo e incorporá-las ao vídeo. O reconhecimento é totalmente offline; o áudio nunca é enviado.";

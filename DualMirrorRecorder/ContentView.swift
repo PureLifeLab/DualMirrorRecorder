@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showPaywall = false
+    @State private var showStylePanel = false
+    @State private var showMorePanel = false
     @State private var mainCameraPosition: CameraPosition = .back
     @Environment(\.splashActive) private var splashActive
     @State private var pendingPermissionRequest = false
@@ -52,6 +54,9 @@ struct ContentView: View {
                 }
                 if args.contains("-uiPreviewSettings") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showSettings = true }
+                }
+                if args.contains("-uiPreviewStylePanel") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showStylePanel = true }
                 }
                 if args.contains("-uiPreviewPaywall") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showPaywall = true }
@@ -191,6 +196,20 @@ struct ContentView: View {
                 errorOverlay(error)
             }
 
+            // 室外亮背景下保证顶部小字与底部倍率/按钮可读：上下渐变压暗
+            LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 230)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.6)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 320)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
             // Controls overlay
             controlsOverlay
 
@@ -214,23 +233,31 @@ struct ContentView: View {
 
             // Photo shutter flash + toast
             if cameraManager.photoFlash {
-                Color.white
-                    .ignoresSafeArea()
-                    .opacity(0.6)
-                    .allowsHitTesting(false)
+                if cameraManager.isRecording {
+                    // 录像中抓拍：预览边缘白闪，不遮时间码和录制控件
+                    Rectangle()
+                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 10)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                } else {
+                    Color.white
+                        .ignoresSafeArea()
+                        .opacity(0.6)
+                        .allowsHitTesting(false)
+                }
             }
 
             if let toast = cameraManager.photoToastMessage {
                 VStack {
                     Spacer()
                     Text(toast)
-                        .font(.caption)
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .background(Color.black.opacity(0.75))
                         .clipShape(Capsule())
-                        .padding(.bottom, 150)
+                        .padding(.bottom, toastBottomPadding)
                 }
                 .allowsHitTesting(false)
                 .transition(.opacity)
@@ -287,25 +314,63 @@ struct ContentView: View {
     // MARK: - Controls Overlay
 
     private var controlsOverlay: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer()
-            bottomControls
+        ZStack {
+            // 面板展开时点预览任意空白处收起（控件在捕手之上，不受影响）
+            if showStylePanel || showMorePanel {
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showStylePanel = false
+                            showMorePanel = false
+                        }
+                    }
+                    .ignoresSafeArea()
+            }
+            VStack(spacing: 0) {
+                if cameraManager.isRecording {
+                    recordingTimerPill
+                } else {
+                    topBar
+                }
+                Spacer()
+                if cameraManager.isRecording, !cameraManager.isPaused,
+                   let caption = cameraManager.liveCaptionText, !caption.isEmpty {
+                    liveCaptionOverlay(caption)
+                }
+                bottomControls
+            }
+            .padding(.bottom, 8)
+            .animation(.easeInOut(duration: 0.15), value: cameraManager.liveCaptionText)
         }
-        .padding(.vertical, 8)
+    }
+
+    /// 录制中屏幕实时字幕：底部居中白字 + 半透明衬底（与成片烧录字幕观感一致），位于底部控件上方。
+    private func liveCaptionOverlay(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundColor(.white)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .shadow(color: .black.opacity(0.85), radius: 2.5, x: 0, y: 1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.black.opacity(0.55))
+            )
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+            .allowsHitTesting(false)
+            .transition(.opacity)
     }
 
     // MARK: - Top Bar
 
     private var topBar: some View {
-        // Only the two shot-setup controls stay on the left: the PiP preview docks
-        // at the top-right corner by default, so right-aligned buttons would cover
-        // it. The album entry lives in the bottom-left thumbnail and flash moved
-        // down into the bottom control cluster (mirrored against the photo button),
-        // leaving settings / layout alone up here.
         ZStack(alignment: .top) {
-            HStack(alignment: .top, spacing: 12) {
-                ControlButton(title: L10n.settings, systemImage: "gearshape.fill", action: { showSettings = true })
+            HStack(alignment: .top, spacing: 10) {
+                ControlButton(title: L10n.settings, systemImage: "gearshape.fill", circleSize: 40, action: { showSettings = true })
                     .disabled(cameraManager.isRecording)
 
                 if cameraManager.captureMode == .dual {
@@ -314,6 +379,7 @@ struct ContentView: View {
                         title: L10n.layout,
                         systemImage: layoutIconName,
                         showsLockBadge: !purchaseManager.isPro,
+                        circleSize: 40,
                         action: {
                             // Free version is restricted to PiP. Gate on purchase status,
                             // not on the current layout — the old condition let a lapsed
@@ -334,10 +400,104 @@ struct ContentView: View {
             if cameraManager.supportsMultiCam {
                 captureModeSwitch
             }
+
+            HStack {
+                Spacer(minLength: 0)
+                formatPill
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.top, 6)
+    }
+
+    /// 顶栏右侧规格胶囊：左侧 ⚡ 点按切闪光灯，右侧规格文字点开底部控制面板。
+    private var formatPill: some View {
+        let flashEnabled = cameraManager.canUseFlash && !isStyleStripLocked
+        return HStack(spacing: 0) {
+            Button(action: { cameraManager.toggleFlash() }) {
+                Image(systemName: cameraManager.flashMode.iconName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(cameraManager.flashMode.isActive ? .yellow : .white)
+                    .frame(width: 34, height: 38)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!flashEnabled)
+            .opacity(cameraManager.canUseFlash ? 1 : 0.4)
+            .accessibilityLabel(Text(L10n.flash))
+
+            Button(action: {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    showStylePanel = false
+                    showMorePanel.toggle()
+                }
+            }) {
+                VStack(spacing: 0) {
+                    Text(formatPillTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(formatPillSubtitle)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.85))
+                        .padding(.top, 1)
+                }
+                .frame(minWidth: 38, minHeight: 38)
+                .padding(.leading, 2)
+                .padding(.trailing, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isStyleStripLocked)
+        }
+        .background(Color.black.opacity(0.5))
+        .clipShape(Capsule())
+        .accessibilityElement(children: .contain)
+    }
+
+    private var formatPillTitle: String {
+        if cameraManager.shootingMode == .photo {
+            if cameraManager.captureMode == .single {
+                return cameraManager.singlePhotoSessionActive ? "4:3" : "16:9"
+            }
+            return "16:9"
+        }
+        switch cameraManager.settings.resolution {
+        case .r4K: return "4K"
+        case .r2_7K: return "2.7K"
+        case .r1080P: return "1080P"
+        }
+    }
+
+    private var formatPillSubtitle: String {
+        if cameraManager.shootingMode == .photo {
+            if cameraManager.captureMode == .single {
+                return cameraManager.singlePhotoSessionActive ? "12MP" : "7MP"
+            }
+            return "1080P"
+        }
+        return "\(cameraManager.settings.frameRate.rawValue)"
+    }
+
+    private var recordingTimerPill: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(Color.white)
+                .frame(width: 7, height: 7)
+            Text(cameraManager.formatDuration(cameraManager.recordingDuration))
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .foregroundColor(.white)
+            if let remaining = cameraManager.freeTimeRemaining {
+                Text("(\(remaining)s)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color(red: 1.0, green: 0.23, blue: 0.19))
+        .clipShape(Capsule())
+        .padding(.top, 6)
     }
 
     /// Top-bar segmented switch between dual-camera and single-camera capture.
@@ -350,13 +510,9 @@ struct ContentView: View {
         .padding(3)
         .background(Color.black.opacity(0.5))
         .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(Color.white.opacity(0.25), lineWidth: 1)
-        )
         .opacity(isDisabled ? 0.5 : 1)
         .disabled(isDisabled)
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 
     private func captureModeSegment(_ mode: CaptureMode) -> some View {
@@ -387,175 +543,470 @@ struct ContentView: View {
             || cameraManager.isCapturingPhoto
     }
 
+    /// 录制 / 倒计时 / 后处理中模式条整体锁定：同一段素材的前后帧风格必须一致。
+    private var isStyleStripLocked: Bool {
+        cameraManager.isRecording || cameraManager.isCountingDown || cameraManager.isProcessing
+    }
+
     private var bottomControls: some View {
-        VStack(spacing: 16) {
-            // Recording duration - centered above record button
-            if cameraManager.isRecording || cameraManager.recordingDuration > 0 {
-                HStack(spacing: 6) {
-                    if cameraManager.isRecording {
+        VStack(spacing: 12) {
+            // 入口行 / 面板展开时倍率条让位
+            if !showStylePanel && !showMorePanel {
+                if cameraManager.shouldShowSingleLensSelector {
+                    singleLensSelector
+                }
+            }
+            if showStylePanel {
+                StyleFilterPanel(
+                    cameraManager: cameraManager,
+                    purchaseManager: purchaseManager,
+                    onLockedTap: { showPaywall = true }
+                )
+                .padding(.horizontal, 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if showMorePanel {
+                morePanel
+                    .padding(.horizontal, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if cameraManager.isRecording {
+                recordingShutterRow
+            } else {
+                idleShutterRow
+            }
+            bottomModeRow
+        }
+        .padding(.bottom, 14)
+    }
+
+    /// 普通态快门行：左 ✿ 风格入口（长按回原片）｜中央 录制/拍照 主键｜右 ⋯ 更多面板。
+    private var idleShutterRow: some View {
+        HStack(spacing: 0) {
+            styleEntryButton
+            Spacer(minLength: 0)
+            mainShutterButton
+            Spacer(minLength: 0)
+            moreButton
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var styleEntryButton: some View {
+        let currentStyle = FilterStyle(rawValue: cameraManager.filterStyleID) ?? .original
+        let isActive = currentStyle != .original
+        let locked = isStyleStripLocked
+        return ZStack {
+            Text("✿")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(isActive ? .yellow : .white)
+            if isActive {
+                Circle()
+                    .fill(Color.yellow)
+                    .frame(width: 7, height: 7)
+                    .offset(x: 14, y: -14)
+            }
+        }
+        .frame(width: 46, height: 46)
+        .background(Color.black.opacity(0.5))
+        .clipShape(Circle())
+        .contentShape(Circle())
+        .opacity(locked ? 0.4 : 1)
+        .allowsHitTesting(!locked)
+        .onTapGesture {
+            guard !locked else { return }
+            withAnimation(.easeOut(duration: 0.18)) {
+                showMorePanel = false
+                showStylePanel.toggle()
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.35) {
+            guard !locked else { return }
+            if (FilterStyle(rawValue: cameraManager.filterStyleID) ?? .original) != .original {
+                cameraManager.selectFilterStyle(.original)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+        .accessibilityLabel(Text(L10n.styleEntryFilter))
+    }
+
+    private var mainShutterButton: some View {
+        Group {
+            if cameraManager.shootingMode == .photo {
+                Button(action: { cameraManager.captureDualPhoto() }) {
+                    ZStack {
                         Circle()
-                            .fill(Color.red)
-                            .frame(width: 8, height: 8)
-                    }
-                    Text(cameraManager.formatDuration(cameraManager.recordingDuration))
-                        .font(.system(.title3, design: .monospaced))
-                        .fontWeight(.semibold)
-                        .foregroundColor(cameraManager.isRecording ? .red : .white)
-
-                    // Free version countdown
-                    if let remaining = cameraManager.freeTimeRemaining {
-                        Text("(\(remaining)\(L10n.secondsRemaining))")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.orange)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color.black.opacity(0.5))
-                .cornerRadius(20)
-            }
-
-            if cameraManager.shouldShowSingleLensSelector {
-                singleLensSelector
-            }
-
-            // Bottom row — five slots mirrored around the record button:
-            //   album thumb (58) · flash (44) · REC (76, dead-center) · photo (44) · swap (58)
-            // Slots are laid out in a single HStack with four equal Spacers, so
-            // the two outer slots sit the same distance from the screen edges,
-            // the two inner ones the same distance from REC, and REC stays
-            // dead-center on any width. Album / flash / swap live in the thumb
-            // zone; album and swap grey out while recording, flash and photo
-            // stay live (photo also works mid-recording).
-            HStack(alignment: .bottom, spacing: 0) {
-                GalleryThumbButton(action: { showGallery = true })
-                    .frame(width: 58)
-                    .disabled(cameraManager.isRecording)
-
-                Spacer(minLength: 0)
-
-                ControlButton(
-                    title: L10n.flash,
-                    systemImage: cameraManager.flashMode.iconName,
-                    isActive: cameraManager.flashMode.isActive,
-                    action: { cameraManager.toggleFlash() }
-                )
-                .frame(width: 44)
-                .disabled(!cameraManager.canUseFlash)
-                .opacity(cameraManager.canUseFlash ? 1 : 0.4)
-
-                Spacer(minLength: 0)
-
-                // Main recording area
-                VStack(spacing: 8) {
-                    if cameraManager.isRecording {
-                        // Pause / Resume button (Pro only)
-                        Button(action: {
-                            guard cameraManager.supportsPauseResume else { return }
-                            if !purchaseManager.isPro {
-                                showPaywall = true
-                                return
-                            }
-                            if cameraManager.isPaused {
-                                cameraManager.resumeRecording()
-                            } else {
-                                cameraManager.pauseRecording()
-                            }
-                        }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: cameraManager.isPaused ? "play.fill" : "pause.fill")
-                                    .font(.title3)
-                                    .foregroundColor(.white)
-                                if !purchaseManager.isPro {
-                                    Image(systemName: "lock.fill")
-                                        .font(.caption2)
-                                        .foregroundColor(.orange)
-                                }
-                            }
-                            .frame(width: 50, height: 36)
-                            .background(Color.white.opacity(0.2))
-                            .clipShape(Capsule())
-                        }
-                        .disabled(!cameraManager.supportsPauseResume)
-                        .opacity(cameraManager.supportsPauseResume ? 1 : 0.4)
-                        .help(cameraManager.supportsPauseResume ? "" : L10n.pauseRequiresIOS18)
-                    }
-
-                    // Record / Stop button
-                    Button(action: handleRecordButton) {
-                        ZStack {
-                            Circle()
-                                .stroke(Color.white, lineWidth: 4)
-                                .frame(width: 76, height: 76)
-
-                            if cameraManager.isRecording {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(Color.red)
-                                    .frame(width: 30, height: 30)
-                            } else {
-                                Circle()
-                                    .fill(Color.red)
-                                    .frame(width: 64, height: 64)
-                            }
+                            .stroke(Color.white, lineWidth: 4)
+                            .frame(width: 70, height: 70)
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 58, height: 58)
+                        if cameraManager.isCapturingPhoto {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .black))
+                                .scaleEffect(0.8)
                         }
                     }
-                    .disabled(cameraManager.isCountingDown || cameraManager.isProcessing)
-                    .opacity(cameraManager.isCountingDown || cameraManager.isProcessing ? 0.5 : 1)
                 }
-                .frame(width: 76)
-
-                Spacer(minLength: 0)
-
-                // Dual photo button — available while recording too.
-                ControlButton(
-                    title: L10n.photo,
-                    systemImage: "camera.fill",
-                    showsProgress: cameraManager.isCapturingPhoto,
-                    action: { cameraManager.captureDualPhoto() }
-                )
+                .buttonStyle(.plain)
                 .disabled(isPhotoDisabled)
                 .opacity(isPhotoDisabled ? 0.5 : 1)
-                .frame(width: 44)
+                .accessibilityLabel(Text(L10n.photo))
+            } else {
+                Button(action: handleRecordButton) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white, lineWidth: 4)
+                            .frame(width: 70, height: 70)
+                        Circle()
+                            .fill(Color(red: 1.0, green: 0.23, blue: 0.19))
+                            .frame(width: 58, height: 58)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(cameraManager.isCountingDown || cameraManager.isProcessing)
+                .opacity(cameraManager.isCountingDown || cameraManager.isProcessing ? 0.5 : 1)
+                .accessibilityLabel(Text(L10n.videoMode))
+            }
+        }
+        .frame(width: 70, height: 70)
+    }
 
-                Spacer(minLength: 0)
+    private var moreButton: some View {
+        Button(action: {
+            withAnimation(.easeOut(duration: 0.18)) {
+                showStylePanel = false
+                showMorePanel.toggle()
+            }
+        }) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 19, weight: .bold))
+                .foregroundColor(showMorePanel ? .yellow : .white)
+                .frame(width: 46, height: 46)
+                .background(Color.black.opacity(0.5))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isStyleStripLocked)
+        .opacity(isStyleStripLocked ? 0.4 : 1)
+        .accessibilityLabel(Text(L10n.styleMore))
+    }
 
+    /// 录像中快门行：暂停 ｜ 停止 ｜ 白色抓拍（原生录像同款位置）。
+    private var recordingShutterRow: some View {
+        HStack(spacing: 0) {
+            pauseButton
+            Spacer(minLength: 0)
+            Button(action: { cameraManager.stopRecording() }) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white, lineWidth: 4)
+                        .frame(width: 70, height: 70)
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.red)
+                        .frame(width: 28, height: 28)
+                }
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+            snapshotButton
+        }
+        .padding(.horizontal, 34)
+    }
+
+    private var pauseButton: some View {
+        let supported = cameraManager.supportsPauseResume
+        return Button(action: {
+            guard cameraManager.supportsPauseResume else { return }
+            if !purchaseManager.isPro {
+                showPaywall = true
+                return
+            }
+            if cameraManager.isPaused {
+                cameraManager.resumeRecording()
+            } else {
+                cameraManager.pauseRecording()
+            }
+        }) {
+            ZStack {
+                Image(systemName: cameraManager.isPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                if !purchaseManager.isPro {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.orange)
+                        .offset(x: 15, y: -15)
+                }
+            }
+            .frame(width: 46, height: 46)
+            .background(Color.white.opacity(0.22))
+            .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!supported)
+        .opacity(supported ? 1 : 0.4)
+    }
+
+    private var snapshotButton: some View {
+        let disabled = cameraManager.isCountingDown || cameraManager.isProcessing || !cameraManager.isCameraConfigured
+        return Button(action: { cameraManager.captureDualPhoto() }) {
+            ZStack {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 46, height: 46)
+                Image(systemName: "camera.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.black.opacity(0.85))
+                if cameraManager.isCapturingPhoto {
+                    Circle()
+                        .fill(Color.black.opacity(0.35))
+                        .frame(width: 46, height: 46)
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        .scaleEffect(0.7)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+        .accessibilityLabel(Text(L10n.photo))
+    }
+
+    private var bottomModeRow: some View {
+        HStack(spacing: 0) {
+            GalleryThumbButton(action: { showGallery = true })
+                .disabled(cameraManager.isRecording)
+                .frame(width: 54)
+
+            Spacer(minLength: 0)
+
+            if !cameraManager.isRecording {
+                HStack(spacing: 6) {
+                    modeCarouselItem(.video, title: L10n.videoMode)
+                    modeCarouselItem(.photo, title: L10n.photo)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if !cameraManager.isRecording {
                 ControlButton(
                     title: L10n.swap,
                     systemImage: "arrow.triangle.2.circlepath.camera",
-                    circleSize: 58,
-                    showsRing: true,
+                    circleSize: 46,
                     action: { cameraManager.swapCameraPositions() }
                 )
-                .frame(width: 58)
+                .frame(width: 54)
                 .disabled(isSwapDisabled)
-                .opacity(isSwapDisabled ? 0.5 : 1)
+                .opacity(isSwapDisabled ? 0.4 : 1)
+            } else {
+                Color.clear.frame(width: 54, height: 1)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 20)
     }
 
+    private func modeCarouselItem(_ mode: ShootingMode, title: String) -> some View {
+        let selected = cameraManager.shootingMode == mode
+        let enabled = cameraManager.canSwitchShootingMode
+        return Button(action: {
+            cameraManager.setShootingMode(mode)
+            withAnimation(.easeOut(duration: 0.18)) {
+                showStylePanel = false
+                showMorePanel = false
+            }
+        }) {
+            Text(title)
+                .font(.system(size: 15, weight: selected ? .bold : .semibold))
+                .foregroundColor(selected ? .yellow : Color.white.opacity(0.85))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background {
+                    if selected {
+                        Capsule().fill(Color.black.opacity(0.55))
+                    }
+                }
+                .shadow(color: .black.opacity(0.6), radius: 2)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+
+    private var morePanel: some View {
+        let showsBeauty = cameraManager.captureMode == .dual || cameraManager.singleCameraPosition == .front
+        return VStack(spacing: 12) {
+            ZStack {
+                Capsule()
+                    .fill(Color.white.opacity(0.25))
+                    .frame(width: 44, height: 5)
+                HStack {
+                    Spacer()
+                    Button(action: { withAnimation(.easeOut(duration: 0.18)) { showMorePanel = false } }) {
+                        Text(L10n.sheetDone)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+
+            HStack(spacing: 0) {
+                moreItem(title: L10n.flash, icon: cameraManager.flashMode.iconName, isActive: cameraManager.flashMode.isActive, isEnabled: cameraManager.canUseFlash) {
+                    cameraManager.toggleFlash()
+                }
+                moreItem(title: L10n.exposureControl, icon: "plusminus", isActive: cameraManager.showExposureControl || cameraManager.exposureBias != 0) {
+                    withAnimation(.easeOut(duration: 0.18)) { showMorePanel = false }
+                    cameraManager.showExposureControl.toggle()
+                }
+                moreItem(title: L10n.motionShort, icon: "figure.walk", isActive: cameraManager.settings.stabilizeVideo) {
+                    cameraManager.settings.stabilizeVideo.toggle()
+                    cameraManager.applySettings()
+                }
+            }
+            HStack(spacing: 0) {
+                moreItem(title: L10n.formatShort, lines: (cameraManager.settings.resolution.rawValue, "\(cameraManager.settings.frameRate.rawValue)")) {
+                    cycleVideoFormat()
+                }
+                moreItem(title: L10n.beauty, icon: "sparkles", isActive: cameraManager.beautyEnabled, isEnabled: showsBeauty) {
+                    if !purchaseManager.isPro {
+                        showPaywall = true
+                    } else {
+                        cameraManager.beautyEnabled.toggle()
+                        cameraManager.syncBeautySettings()
+                    }
+                }
+                moreItem(title: L10n.watermarkSectionTitle, icon: "signature", isActive: cameraManager.showWatermark) {
+                    if cameraManager.showWatermark {
+                        cameraManager.showWatermark = false
+                    } else if cameraManager.watermarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        withAnimation(.easeOut(duration: 0.18)) { showMorePanel = false }
+                        showSettings = true
+                    } else {
+                        cameraManager.showWatermark = true
+                    }
+                }
+            }
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Color.black.opacity(0.72)))
+    }
+
+    private func moreItem(title: String, icon: String? = nil, lines: (String, String)? = nil, isActive: Bool = false, isEnabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                ZStack {
+                    if let icon {
+                        Image(systemName: icon)
+                            .font(.system(size: 22, weight: .medium))
+                    }
+                    if let lines {
+                        VStack(spacing: 1) {
+                            Text(lines.0)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(lines.1)
+                                .font(.system(size: 10, weight: .semibold))
+                                .opacity(0.9)
+                        }
+                    }
+                }
+                .foregroundColor(isActive ? .yellow : .white)
+                .frame(width: 62, height: 62)
+                .background(Circle().fill(Color.white.opacity(isActive ? 0.22 : 0.14)))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.35)
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel(Text(title))
+    }
+
+    /// 点「格式」直接循环切换常用格式组合（1080P30 → 1080P60 → 2.7K30 → 4K30），需 Pro 的档位拉起 Paywall。
+    private func cycleVideoFormat() {
+        // 会话重建/录制/拍照期间不允许改格式，避免设置已改但重建用旧值造成状态不一致
+        guard cameraManager.isCameraConfigured,
+              !cameraManager.isRecording,
+              !cameraManager.isCountingDown,
+              !cameraManager.isProcessing,
+              !cameraManager.isCapturingPhoto else { return }
+        var presets: [(VideoResolution, VideoFrameRate)] = [
+            (.r1080P, .fps30),
+            (.r1080P, .fps60),
+            (.r2_7K, .fps30)
+        ]
+        if cameraManager.supports4K {
+            presets.append((.r4K, .fps30))
+        }
+        let current = (cameraManager.settings.resolution, cameraManager.settings.frameRate)
+        let next: (VideoResolution, VideoFrameRate)
+        if let idx = presets.firstIndex(where: { $0.0 == current.0 && $0.1 == current.1 }) {
+            next = presets[(idx + 1) % presets.count]
+        } else {
+            next = presets[0]
+        }
+        let requiresPro = next.0 == .r4K || next.0 == .r2_7K || next.1 == .fps60
+        if requiresPro && !purchaseManager.isPro {
+            showPaywall = true
+            return
+        }
+        cameraManager.settings.resolution = next.0
+        cameraManager.settings.frameRate = next.1
+        cameraManager.applySettings()
+        cameraManager.notifySettingsChanged()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private var toastBottomPadding: CGFloat {
+        let base: CGFloat = cameraManager.shouldShowSingleLensSelector
+            ? (cameraManager.isRecording ? 218 : 232)
+            : (cameraManager.isRecording ? 182 : 194)
+        if showStylePanel || showMorePanel { return base + 170 }
+        return base
+    }
+
+    /// 单摄倍率选择：对齐 iPhone 原生相机风格——无容器胶囊，裸数字排布，
+    /// 选中档黄字 + 灰圆底并带「×」，未选档只显数字（原生同款取舍）。
     private var singleLensSelector: some View {
         let isDisabled = !cameraManager.canSwitchSingleLens
-        return HStack(spacing: 6) {
+        return HStack(spacing: 2) {
             ForEach(cameraManager.availableSingleLenses, id: \.self) { lens in
                 let selected = cameraManager.singleLens == lens
                 Button(action: { cameraManager.selectSingleLens(lens) }) {
-                    Text(cameraManager.singleLensLabel(lens))
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundColor(selected ? .black : .white)
-                        .frame(width: 38, height: 38)
-                        .background(selected ? Color.yellow : Color.black.opacity(0.55))
-                        .clipShape(Circle())
+                    Text(selected ? cameraManager.singleLensLabel(lens)
+                                  : cameraManager.singleLensLabel(lens).replacingOccurrences(of: "×", with: ""))
+                        .font(.system(size: selected ? 14 : 12, weight: selected ? .semibold : .medium, design: .rounded))
+                        .foregroundColor(selected ? .yellow : .white.opacity(0.92))
+                        .shadow(color: .black.opacity(0.6), radius: 2)
+                        // 0.5× 这类多字符标签固定 30pt 圆会裁字，改胶囊随内容撑开
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 30, maxHeight: 30)
+                        .background {
+                            if selected {
+                                Capsule().fill(Color.black.opacity(0.5))
+                            }
+                        }
+                        // 视觉 30pt，热区扩到 44pt：避免手指点空落到预览触发对焦
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(Color.black.opacity(0.35))
-        .clipShape(Capsule())
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.5 : 1)
+        .opacity(isDisabled ? 0.4 : 1)
     }
 
     // MARK: - Exposure Control Overlay
@@ -691,6 +1142,8 @@ struct ContentView: View {
         if cameraManager.isRecording {
             cameraManager.stopRecording()
         } else if !cameraManager.isCountingDown && !cameraManager.isProcessing {
+            showStylePanel = false
+            showMorePanel = false
             cameraManager.startCountdown {
                 cameraManager.startRecording()
             }
@@ -751,7 +1204,7 @@ struct ContentView: View {
 
 // MARK: - Control Icon Button
 
-/// 相机覆盖层通用按钮：黑底圆形图标 + 下方文字标签，顶栏与底栏共用统一样式。
+/// 相机覆盖层通用按钮：浅色微亮圆底 + 纯图标（原生相机同款，不带文字标签省黑框高度）。
 /// circleSize 默认 44（顶栏设置/分屏、底栏闪光灯/拍照）；底栏最外侧的切换键用
 /// 58pt 圆 + 白色 2.5pt 描边，与左侧 58pt 相册缩略图的外圈形成左右镜像。
 private struct ControlButton: View {
@@ -766,7 +1219,7 @@ private struct ControlButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            ZStack {
                 ZStack {
                     Image(systemName: systemImage)
                         .font(circleSize > 44 ? .title : .title2)
@@ -791,11 +1244,8 @@ private struct ControlButton: View {
                             .offset(x: circleSize * 0.34, y: -circleSize * 0.34)
                     }
                 }
-                Text(title)
-                    .font(.caption2)
-                    .foregroundColor(.white)
-                    .fixedSize()
             }
+            .accessibilityLabel(Text(title))
         }
     }
 }
@@ -809,10 +1259,12 @@ private struct GalleryThumbButton: View {
     @ObservedObject private var photoManager = PhotoStorageManager.shared
     @ObservedObject private var videoManager = VideoStorageManager.shared
     @State private var thumbnail: UIImage?
+    @State private var badgeText: String?
+    @State private var badgeWorkItem: DispatchWorkItem?
+    @State private var lastPhotoCount: Int?
     let action: () -> Void
 
-    private let side: CGFloat = 58
-    private let cornerRadius: CGFloat = 14
+    private let side: CGFloat = 50
 
     /// 最新照片 / 视频的身份标识：新增、删除（首项变化）都会触发刷新。
     private var sourceKey: String {
@@ -823,35 +1275,62 @@ private struct GalleryThumbButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                ZStack {
-                    if let thumbnail {
-                        Image(uiImage: thumbnail)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: side, height: side)
-                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    } else {
-                        Image(systemName: "photo.on.rectangle")
-                            .font(.title3)
-                            .foregroundColor(.white)
-                            .frame(width: side, height: side)
-                            .background(Color.black.opacity(0.5))
-                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    }
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .stroke(Color.white, lineWidth: 2.5)
+            ZStack {
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
                         .frame(width: side, height: side)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.title3)
+                        .foregroundColor(.white)
+                        .frame(width: side, height: side)
+                        .background(Color.black.opacity(0.5))
+                        .clipShape(Circle())
                 }
-                Text(L10n.gallery)
-                    .font(.caption2)
-                    .foregroundColor(.white)
-                    .fixedSize()
+                Circle()
+                    .stroke(Color.white, lineWidth: 2.25)
+                    .frame(width: side, height: side)
             }
+            .overlay(alignment: .topTrailing) {
+                if let badgeText {
+                    Text(badgeText)
+                        .font(.system(size: 11, weight: .heavy))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(Color.yellow)
+                        .clipShape(Capsule())
+                        .offset(x: 5, y: -5)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: badgeText)
         }
         .accessibilityLabel(L10n.gallery)
-        .onAppear { refresh() }
+        .onAppear {
+            refresh()
+            lastPhotoCount = photoManager.photos.count
+        }
         .onChange(of: sourceKey) { _ in refresh() }
+        .onChange(of: photoManager.photos.count) { newCount in
+            handlePhotoCountChange(newCount)
+        }
+    }
+
+    /// 抓拍 / 拍照新增照片时在相册缩略图右上角弹 +N 徽标（0.9s 自动淡出）。
+    private func handlePhotoCountChange(_ newCount: Int) {
+        defer { lastPhotoCount = newCount }
+        guard let last = lastPhotoCount, newCount > last else { return }
+        badgeText = "+\(min(9, newCount - last))"
+        badgeWorkItem?.cancel()
+        let work = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.25)) { badgeText = nil }
+        }
+        badgeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
     }
 
     /// 取最新照片与最新视频中 createdAt 较新的一个作为缩略图。
@@ -872,19 +1351,31 @@ private struct GalleryThumbButton: View {
         thumbnail = picked.map { Self.squareThumbnail(from: $0, pixels: 180) }
     }
 
-    /// 照片原图是全尺寸竖图（1080×1920+），居中裁成正方形并缩到 180px 再交给 58pt 的视图，
+    /// 照片原图是全尺寸竖图（1080×1920+），居中裁成正方形并缩到 180px 再交给小圆视图，
     /// 避免整张原图常驻视图树；视频缩略图同样走过这一裁剪，保证两种来源显示一致。
     private static func squareThumbnail(from image: UIImage, pixels: CGFloat) -> UIImage {
-        guard let cg = image.cgImage else { return image }
+        // 先按 EXIF 方向把图绘制成竖直向上（原始 ISP JPEG 带 Orientation=6），再做居中方形裁切
+        let normalized: UIImage
+        if image.imageOrientation != .up {
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1
+            fmt.opaque = true
+            normalized = UIGraphicsImageRenderer(size: image.size, format: fmt).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            }
+        } else {
+            normalized = image
+        }
+        guard let cg = normalized.cgImage else { return normalized }
         let cropSide = min(cg.width, cg.height)
-        guard cropSide > 0 else { return image }
+        guard cropSide > 0 else { return normalized }
         let cropRect = CGRect(
             x: (cg.width - cropSide) / 2,
             y: (cg.height - cropSide) / 2,
             width: cropSide,
             height: cropSide
         )
-        guard let cropped = cg.cropping(to: cropRect) else { return image }
+        guard let cropped = cg.cropping(to: cropRect) else { return normalized }
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true

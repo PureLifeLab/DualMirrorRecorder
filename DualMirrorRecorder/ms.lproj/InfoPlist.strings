@@ -6,4 +6,4 @@ CFBundleName = "DualView Camera";
 NSCameraUsageDescription = "Digunakan untuk merakam secara serentak dengan kedua-dua kamera dan mengambil foto dua kamera dengan kesan kecantikan masa nyata. Semua rakaman diproses pada peranti dan tidak dimuat naik.";
 NSMicrophoneUsageDescription = "Digunakan untuk merakam audio persekitaran melalui mikrofon semasa merakam video; mikrofon hanya diakses apabila perlu.";
 NSPhotoLibraryAddUsageDescription = "Digunakan untuk menyimpan video dan foto yang telah siap ke pustaka foto anda.";
-NSSpeechRecognitionUsageDescription = "Digunakan selepas rakaman untuk menukar pertuturan kepada kapsyen pada peranti dan membakarnya ke dalam video. Pengecaman berjalan sepenuhnya luar talian; audio tidak dimuat naik.";
+NSSpeechRecognitionUsageDescription = "Digunakan semasa rakaman untuk memaparkan kapsyen secara langsung di skrin, dan selepas rakaman untuk menukar pertuturan kepada kapsyen pada peranti dan membakarnya ke dalam video. Pengecaman berjalan sepenuhnya luar talian; audio tidak dimuat naik.";

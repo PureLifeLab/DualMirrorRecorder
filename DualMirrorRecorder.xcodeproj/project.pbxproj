@@ -23,6 +23,7 @@
 		93FF8A90F7B14437EF555A90 /* DualShotRecorderApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73C0D34EC75EABFC06C29140 /* DualShotRecorderApp.swift */; };
 		9B8DD9F19F70C4328E9B6A2A /* VideoStorageManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 353A5F8DF5CBA0F256790448 /* VideoStorageManager.swift */; };
 		9F50FE3D9C4FC9E9417E800E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C802AA1CF5E45895E22910F8 /* ContentView.swift */; };
+		AE99E9A5747829A929DF8654 /* StyleModeStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40A16B1ACEF5AC2187C8314 /* StyleModeStrip.swift */; };
 		B7134BDA9697801B9B4711F0 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2607B7C7D56B487C546EA7CA /* CameraManager.swift */; };
 		BDE37C03D5067218B675026F /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = D191DA8A8FEF180F2A897E1E /* InfoPlist.strings */; };
 		C613C8A5237D0B56AFE0732A /* WatermarkRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E175919FF46668255386B3 /* WatermarkRenderer.swift */; };
@@ -99,6 +100,7 @@
 		D6E80F0B0FE7732DB7C2DC73 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		DA763D0CC61ECF33219C8A4E /* zh-Hant.lproj */ = {isa = PBXFileReference; path = "zh-Hant.lproj"; sourceTree = "<group>"; };
 		DB859AB1BD11A3B5F7F0F4F2 /* en.lproj */ = {isa = PBXFileReference; path = en.lproj; sourceTree = "<group>"; };
+		E40A16B1ACEF5AC2187C8314 /* StyleModeStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StyleModeStrip.swift; sourceTree = "<group>"; };
 		E4424C61E3CF70953412C868 /* ms.lproj */ = {isa = PBXFileReference; path = ms.lproj; sourceTree = "<group>"; };
 		EADF5A6D8A02FB7AD6DF4CD9 /* vi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = vi; path = vi.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		ECEA214187563DEFC2E9CDF1 /* pt */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pt; path = pt.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -147,6 +149,7 @@
 				4D933ED9B31BF08054DDBF90 /* PurchaseManager.swift */,
 				1D85F1C42351CB8CD257BCEB /* RecordingSettingsView.swift */,
 				F5D2AC627A2E14CC25A412C1 /* SplashView.swift */,
+				E40A16B1ACEF5AC2187C8314 /* StyleModeStrip.swift */,
 				A789A758ECD644B6F1BC56D3 /* th.lproj */,
 				26929812EDFD469EF6BB36C1 /* ToolbarPlacement+Semantic.swift */,
 				BC3603BD4F45EEF9FB968913 /* vi.lproj */,
@@ -325,6 +328,7 @@
 				F46AF2D48F82B01E826DD2F5 /* PurchaseManager.swift in Sources */,
 				D5929DAE46F73F8833FA2851 /* RecordingSettingsView.swift in Sources */,
 				C6DEFCD85147C685C66F9CCE /* SplashView.swift in Sources */,
+				AE99E9A5747829A929DF8654 /* StyleModeStrip.swift in Sources */,
 				EA7B9C9E42481BCDE01556A6 /* ToolbarPlacement+Semantic.swift in Sources */,
 				DFA54B098CB0595F957FDF4E /* VideoCompositor.swift in Sources */,
 				0DB18D6CE5416BDFA1EEB945 /* VideoPlayerView.swift in Sources */,

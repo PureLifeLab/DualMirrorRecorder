@@ -6,4 +6,4 @@ CFBundleName = "DualView Camera";
 NSCameraUsageDescription = "Used to record with both cameras simultaneously and take dual-camera photos with real-time beauty effects. Footage is processed on-device and never uploaded.";
 NSMicrophoneUsageDescription = "Used to capture ambient audio while recording video; accessed only when needed.";
 NSPhotoLibraryAddUsageDescription = "Used to save finished recordings and photos to your photo library.";
-NSSpeechRecognitionUsageDescription = "Used after recording to transcribe speech into captions on-device and burn them into the video. Recognition runs entirely offline; audio is never uploaded.";
+NSSpeechRecognitionUsageDescription = "Used during recording to show live captions on screen, and after recording to transcribe speech into captions burned into the video. Recognition runs entirely offline; audio is never uploaded.";

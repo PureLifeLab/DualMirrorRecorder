@@ -705,16 +705,53 @@ final class CoreLogicTests: XCTestCase {
         XCTAssertTrue(PhotoComposer.compositeLayout(for: .splitScreenVertical) == .splitVertical)
     }
 
+    func testStickerFrameKeepsPhotoAspectAndDecorPadding() {
+        // 贴纸相框：照片区保持 16:9 竖幅（脸部零裁切），装饰留白在整窗外伸
+        let canvas = CGSize(width: 1080, height: 1920)
+        for style in PiPFrameStyle.allCases where style.isSticker {
+            let pipW = canvas.width * style.pipWidthRatio
+            let pipH = style.frameHeight(forWidth: pipW)
+            let g = style.frameLayout(in: CGRect(x: 0, y: 0, width: pipW, height: pipH))
+            XCTAssertEqual(g.photo.width / g.photo.height, 9.0 / 16.0, accuracy: 0.0001, "\(style.rawValue) 照片区比例应为 9:16")
+            XCTAssertTrue(g.bounds.contains(g.photo), "\(style.rawValue) 照片区应在整窗内")
+            XCTAssertGreaterThan(style.decoInsets(forWidth: pipW).top, 0, "\(style.rawValue) 应有外伸装饰留白")
+            XCTAssertGreaterThan(g.body.height, g.photo.height, "\(style.rawValue) 应有边框环")
+        }
+        // 非贴纸款整窗仍为 16:9（画中画几何不变）
+        for style in [PiPFrameStyle.classic, .frameless, .solid, .doubleLine] {
+            let w: CGFloat = 259.2
+            XCTAssertEqual(style.frameHeight(forWidth: w), w * 16.0 / 9.0, accuracy: 0.001)
+        }
+    }
+
     func testPhotoComposerLayoutRectsMatchVideoCompositeGeometry() throws {
         let canvas = CGSize(width: 1080, height: 1920)
 
         let pip = PhotoComposer.layoutRects(layout: .pictureInPicture, canvas: canvas)
         XCTAssertEqual(pip.main, CGRect(origin: .zero, size: canvas))
         let pipOverlay = try XCTUnwrap(pip.overlay)
-        XCTAssertEqual(pipOverlay.width, 324, accuracy: 0.001)
-        XCTAssertEqual(pipOverlay.height, 576, accuracy: 0.001)
-        XCTAssertEqual(pipOverlay.minX, 1080 - 324 - 20, accuracy: 0.001)
+        XCTAssertEqual(pipOverlay.width, 259.2, accuracy: 0.001)
+        XCTAssertEqual(pipOverlay.height, 460.8, accuracy: 0.001)
+        XCTAssertEqual(pipOverlay.minX, 1080 - 259.2 - 20, accuracy: 0.001)
         XCTAssertEqual(pipOverlay.minY, 20, accuracy: 0.001)
+
+        // 1.5.0：拖动/点按换角后，合成必须按当前角落摆窗（左上原点坐标系）
+        let bl = PhotoComposer.layoutRects(layout: .pictureInPicture, canvas: canvas, pipCorner: .bottomLeft)
+        let blOverlay = try XCTUnwrap(bl.overlay)
+        XCTAssertEqual(blOverlay.minX, 20, accuracy: 0.001)
+        XCTAssertEqual(blOverlay.minY, 1920 - 460.8 - 20, accuracy: 0.001)
+        let tr = PhotoComposer.layoutRects(layout: .pictureInPicture, canvas: canvas, pipCorner: .topRight)
+        XCTAssertEqual(tr.overlay?.origin, pipOverlay.origin)
+
+        // 1.5.0：自由拖拽锚点 = 中心比例映射到画布中心，越界夹回 20 边距
+        let free = PhotoComposer.layoutRects(layout: .pictureInPicture, canvas: canvas, pipAnchor: CGPoint(x: 0.5, y: 0.5))
+        let freeOverlay = try XCTUnwrap(free.overlay)
+        XCTAssertEqual(freeOverlay.midX, 540, accuracy: 0.001)
+        XCTAssertEqual(freeOverlay.midY, 960, accuracy: 0.001)
+        let clamped = PhotoComposer.layoutRects(layout: .pictureInPicture, canvas: canvas, pipAnchor: CGPoint(x: 0.01, y: 0.01))
+        let clampedOverlay = try XCTUnwrap(clamped.overlay)
+        XCTAssertEqual(clampedOverlay.minX, 20, accuracy: 0.001)
+        XCTAssertEqual(clampedOverlay.minY, 20, accuracy: 0.001)
 
         let horizontal = PhotoComposer.layoutRects(layout: .splitScreen, canvas: canvas)
         XCTAssertEqual(horizontal.main, CGRect(x: 0, y: 0, width: 540, height: 1920))
@@ -723,6 +760,23 @@ final class CoreLogicTests: XCTestCase {
         let vertical = PhotoComposer.layoutRects(layout: .splitScreenVertical, canvas: canvas)
         XCTAssertEqual(vertical.main, CGRect(x: 0, y: 960, width: 1080, height: 960))
         XCTAssertEqual(vertical.overlay, CGRect(x: 0, y: 0, width: 1080, height: 960))
+    }
+
+    /// 合成/烘片的逐帧视频循环必须逐帧排空 autorelease 池：两循环跑在自建串行队列上，
+    /// 不排空则逐帧 CoreImage 中间产物在线程上累积，实测合成期常驻涨到 3.4GB，
+    /// 被 Jetsam per-process-limit 杀掉（2026-12-31 17:56 合成一半闪退）。
+    func testBakeVideoLoopsDrainAutoreleasePool() throws {
+        let root = #filePath.replacingOccurrences(of: "DualMirrorRecorderTests/CoreLogicTests.swift",
+                                                  with: "DualMirrorRecorder/")
+        for file in ["CompositeBaker.swift", "EffectBaker.swift"] {
+            let path = root + file
+            guard FileManager.default.fileExists(atPath: path) else {
+                throw XCTSkip("\(file) source is not reachable here")
+            }
+            let source = try String(contentsOfFile: path, encoding: .utf8)
+            XCTAssertTrue(source.contains("autoreleasepool { step() }"),
+                          "\(file) 的逐帧视频循环必须逐帧排空 autorelease 池")
+        }
     }
 
     func testPhotoComposerRendersBothCamerasByLayout() throws {
@@ -895,10 +949,6 @@ final class CoreLogicTests: XCTestCase {
         var retouch = BeautyFilterManager.Settings()
         retouch.lipTintEnabled = true
         XCTAssertTrue(BeautyFilterManager.needsProcessing(retouch))
-
-        var background = BeautyFilterManager.Settings()
-        background.backgroundMode = .blur
-        XCTAssertTrue(BeautyFilterManager.needsProcessing(background))
     }
 
     func testRecordingPresetDefaultsStayProFree() throws {
@@ -926,8 +976,13 @@ final class CoreLogicTests: XCTestCase {
         let removedStyle = RecordingPreset(name: "legacy", stabilizeVideo: false, filterStyleID: "coolWhite")
         XCTAssertEqual(removedStyle.effectiveStyleID, FilterStyle.original.rawValue)
         XCTAssertFalse(removedStyle.requiresPro)
-        let removedBG = RecordingPreset(name: "legacybg", stabilizeVideo: false, backgroundModeRaw: "green")
-        XCTAssertFalse(removedBG.requiresPro)
+        // 1.5.0 删掉虚拟背景后，旧预设 JSON 里的 backgroundModeRaw 键必须被忽略而不是解码失败
+        var legacyJSON = String(data: try JSONEncoder().encode(RecordingPreset(name: "legacybg", stabilizeVideo: false)), encoding: .utf8) ?? ""
+        XCTAssertTrue(legacyJSON.hasSuffix("}"))
+        legacyJSON.removeLast()
+        legacyJSON += ",\"backgroundModeRaw\":\"blur\"}"
+        let legacyBG = try JSONDecoder().decode(RecordingPreset.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(legacyBG.requiresPro)
 
         // 新预设不再序列化废弃键（可选字段为 nil 时 JSONEncoder 会跳过）
         let encoded = try JSONEncoder().encode(RecordingPreset(name: "fresh", stabilizeVideo: false))
@@ -2473,7 +2528,7 @@ final class BeautyPipelineShapeTests: XCTestCase {
     private func retouchBody() throws -> String {
         let source = try managerSource
         guard let start = source.range(of: "private func applyRetouch("),
-              let end = source.range(of: "// MARK: - Person Segmentation",
+              let end = source.range(of: "// MARK: - Utility",
                                      range: start.upperBound..<source.endIndex) else {
             XCTFail("applyRetouch 结构变了，需要同步更新这条护栏")
             return ""
@@ -2481,37 +2536,93 @@ final class BeautyPipelineShapeTests: XCTestCase {
         return String(source[start.lowerBound..<end.lowerBound])
     }
 
-    /// 滤镜风格只留 5 档。删掉的三档共同的硬伤是**改写整片环境**（美颜的定位是只动脸），
-    /// 各自还有一处致命偏差——宿主机量具 `.tmp/color/beauty_cut.swift` §廿九之C：
-    /// 冷白皮 唇 Δa* −5.12（嘴唇发白）、暖阳 颊 Δb* +21.53（整脸发黄）、
-    /// 高级灰 唇/肤 a* 比 0.81（血色和表情一起抹平），三档环境像素改动均为 540563/540563。
-    func testFilterStyleLibraryIsTrimmedToFive() {
-        XCTAssertEqual(FilterStyle.allCases.map(\.rawValue),
-                       ["original", "natural", "fresh", "cream", "film"])
+    /// 1.5.0 风格模式条把滤镜库扩成「5 组 18 档」：原片 1 档 + 经典苹果 8 档 + 微单/胶片/复古CCD 各 3 档。
+    /// 苹果组按 iPhone 机型质感（15 Pro / 13 Pro / XS Max / XR / 8 Plus / SE / 6S / 4S），
+    /// 前三档复用 natural/fresh/cream 三个 rawValue，
+    /// 存量预设/偏好不会因为改定义而回落；胶片组复用 film 档，另补拍立得 / 电影机。
+    func testFilterStyleLibraryIsFiveGroupsOfEighteen() {
+        XCTAssertEqual(FilterStyle.allCases.map(\.rawValue), [
+            "original",
+            "natural", "fresh", "cream", "iphoneXR", "iphone8Plus", "iphoneSE", "iphone6S", "iphone4S",
+            "mirrorStandard", "mirrorPortrait", "mirrorSoft",
+            "film", "filmPolaroid", "filmCinema",
+            "ccdRetro", "ccdCool", "ccdWarm"
+        ])
+        XCTAssertEqual(FilterGroup.allCases.map(\.rawValue), ["original", "apple", "mirrorless", "film", "ccd"])
+        for group in FilterGroup.allCases {
+            let expected = group == .original ? 1 : (group == .apple ? 8 : 3)
+            XCTAssertEqual(group.styles.count, expected,
+                           "组 \(group.rawValue) 的档位数量与模式条胶囊设计不符")
+            XCTAssertTrue(group.styles.allSatisfy { $0.group == group })
+        }
+        XCTAssertEqual(Set(FilterStyle.allCases.map(\.group)), Set(FilterGroup.allCases))
     }
 
-    /// 虚拟背景只留「关 / 背景虚化」。纯色合成档（绿幕/摄影棚灰/夜空蓝）是抠像遮罩最露怯
-    /// 的用法：遮罩按 512px 网格检测再拉回原尺寸，边缘过渡带 1080p 就有 20px、4K 达 39px，
-    /// 且奇数帧复用（≈33ms 一次），纯色背景下会看见一条随呼吸抖动的彩边。
-    /// （口径与数据见 `.tmp/color/probe_seg.swift`：512 网格 σ8 → 过渡带 20.0px / 锯齿峰 1.31px，
-    ///   不降采样对照 → 0.27/0.63。）
-    func testBackgroundModesAreTrimmedToBlur() {
-        XCTAssertEqual(BeautyFilterManager.BackgroundMode.allCases.map(\.rawValue), ["off", "blur"])
+    /// 模式条交互约定：原片免费、其余组是 Pro 卖点（与 `effectiveBeautySnapshot` 的剥离口径一致）；
+    /// 每组必须有一个能立即应用的代表档；选中胶囊显示「组 · 子档」，原片只显示组名。
+    func testModeStripSemanticsAreConsistent() {
+        XCTAssertTrue(FilterGroup.original.isFree)
+        for group in [FilterGroup.apple, .mirrorless, .film, .ccd] {
+            XCTAssertFalse(group.isFree)
+            XCTAssertTrue(group.defaultStyle.group == group)
+        }
+        XCTAssertEqual(FilterGroup.apple.defaultStyle, .natural)
+        XCTAssertEqual(FilterGroup.mirrorless.defaultStyle, .mirrorStandard)
+        XCTAssertEqual(FilterGroup.film.defaultStyle, .film)
+        XCTAssertEqual(FilterGroup.ccd.defaultStyle, .ccdRetro)
+        XCTAssertEqual(FilterStyle.original.stripLabel, L10n.styleGroupOriginal)
+        XCTAssertTrue(FilterStyle.mirrorPortrait.stripLabel.contains("·"),
+                      "非原片的选中胶囊必须带「组 · 子档」分隔")
+    }
+
+    /// CIToneCurve 缺控制点会静默输出全黑（.tmp/probe_curve.swift 探针实证），新加的 8 档里
+    /// 有 4 档挂曲线，肉眼在小卡片上根本分不清「全黑」和「没渲染」。这里对中性灰底逐档渲染取均值：
+    /// 任何一档把画面打成接近纯黑 = 曲线写崩，立刻红。读数按 bytesPerRow 步进（行距 ≠ 宽×4 时会读飞）。
+    func testAllFilterStylesRenderWithoutBlackFrames() {
+        let swatch = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let base = CIImage(color: CIColor(red: 0.55, green: 0.5, blue: 0.45, alpha: 1)).cropped(to: swatch)
+        let context = CIContext()
+        for style in FilterStyle.allCases {
+            let output = style.apply(to: base)
+            guard let cg = context.createCGImage(output, from: swatch, format: .RGBA8,
+                                                  colorSpace: CGColorSpace(name: CGColorSpace.sRGB)),
+                  let provider = cg.dataProvider,
+                  let cf = provider.data else {
+                return XCTFail("档位 \(style.rawValue) 渲染失败")
+            }
+            let bytes = CFDataGetBytePtr(cf)!
+            let bpp = cg.bitsPerPixel / 8
+            let bpr = cg.bytesPerRow
+            var sum = 0.0
+            for y in 0..<cg.height {
+                for x in 0..<cg.width {
+                    let i = y * bpr + x * bpp
+                    sum += 0.299 * Double(bytes[i]) + 0.587 * Double(bytes[i + 1]) + 0.114 * Double(bytes[i + 2])
+                }
+            }
+            let meanLuma = sum / Double(cg.width * cg.height) / 255
+            XCTAssertGreaterThan(meanLuma, 0.05, "档位 \(style.rawValue) 输出接近纯黑，曲线控制点疑似缺失")
+            XCTAssertLessThan(meanLuma, 0.999, "档位 \(style.rawValue) 输出被钳成全白")
+        }
+    }
+
+    /// 虚拟背景整条功能已在 1.5.0 移除（遮罩 512px 网格 → 1080p 过渡带 20px、4K 39px，
+    /// 且奇数帧复用 ≈33ms 一跳，边缘发虚带藏不住，口径见 `.tmp/color/probe_seg.swift`）。
+    /// 护栏：Settings 里不得再出现 backgroundMode 字段，防止半途接线复活死代码。
+    func testBackgroundFeatureIsFullyRemoved() {
+        let mirror = Mirror(reflecting: BeautyFilterManager.Settings())
+        XCTAssertNil(mirror.children.first { $0.label == "backgroundMode" },
+                     "Settings 里不该再有 backgroundMode 字段")
     }
 
     /// 删档不能把存量用户炸坏：旧偏好/旧预设里的已删 rawValue 必须解码失败后回落到中性档，
     /// 而不是崩，也不是悄悄生效一个已经不存在的处理分支。
-    func testRemovedStyleAndBackgroundValuesFallBackSafely() {
+    func testRemovedStyleValuesFallBackSafely() {
         for raw in ["coolWhite", "sunny", "mono", "natural ", "NATURAL", "", "whatever"] {
             XCTAssertNil(FilterStyle(rawValue: raw), "已删滤镜档位 \(raw) 不该还能解析")
         }
-        for raw in ["green", "studio", "night", "solidGreen", ""] {
-            XCTAssertNil(BeautyFilterManager.BackgroundMode(rawValue: raw),
-                         "已删背景档位 \(raw) 不该还能解析")
-        }
         // 消费方一律写成 `?? 中性档`，这里把中性档钉住
         XCTAssertEqual(FilterStyle(rawValue: "coolWhite") ?? .original, .original)
-        XCTAssertEqual(BeautyFilterManager.BackgroundMode(rawValue: "green") ?? .off, .off)
     }
 
     /// 局部精修只剩唇色：亮眼实测把眼周高频从 77.18% 抬到 88.03%（在承诺柔肤的位置放大毛孔），

@@ -16,7 +16,6 @@ struct RecordingSettingsView: View {
     // 局部精修只剩唇色（亮眼/美牙实测无收益，已随能力下架）
     @State private var localLipTint: Bool = false
     @State private var localRetouchIntensity: Float = 0.5
-    @State private var localBackgroundMode: BeautyFilterManager.BackgroundMode = .off
     @State private var localCaptionsEnabled: Bool = false
     @State private var localCaptionLanguage: CaptionLanguage = .auto
     @State private var localShowWatermark: Bool = false
@@ -83,7 +82,6 @@ struct RecordingSettingsView: View {
         localFilterStyleID = cameraManager.filterStyleID
         localLipTint = cameraManager.lipTintEnabled
         localRetouchIntensity = cameraManager.retouchIntensity
-        localBackgroundMode = cameraManager.backgroundMode
         localCaptionsEnabled = cameraManager.captionsEnabled
         localCaptionLanguage = cameraManager.captionLanguage
         localShowWatermark = cameraManager.showWatermark
@@ -104,7 +102,6 @@ struct RecordingSettingsView: View {
         cameraManager.filterStyleID = localFilterStyleID
         cameraManager.lipTintEnabled = localLipTint
         cameraManager.retouchIntensity = localRetouchIntensity
-        cameraManager.backgroundMode = localBackgroundMode
         cameraManager.captionsEnabled = localCaptionsEnabled
         cameraManager.captionLanguage = localCaptionLanguage
         cameraManager.showWatermark = localShowWatermark
@@ -273,31 +270,6 @@ struct RecordingSettingsView: View {
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
 
-            // 虚拟背景（端侧人像抠像）
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(L10n.backgroundTitle)
-                    Spacer()
-                    if !purchaseManager.isPro {
-                        Image(systemName: "lock.fill")
-                            .foregroundColor(.orange)
-                            .font(.caption)
-                    }
-                }
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(BeautyFilterManager.BackgroundMode.allCases, id: \.rawValue) { mode in
-                            backgroundChip(mode)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-
             // 实时字幕（端侧语音识别，录制后烧入成片）
             HStack {
                 Toggle(L10n.captionsTitle, isOn: Binding(
@@ -307,6 +279,12 @@ struct RecordingSettingsView: View {
                             showPaywall = true
                         } else {
                             localCaptionsEnabled = newValue
+                            if newValue {
+                                // 录制中实时字幕需要 Speech 授权：开启时即申请，避免录制中途弹窗
+                                Task { @MainActor in
+                                    CaptionManager.shared.requestAuthorization { _ in }
+                                }
+                            }
                         }
                     }
                 ))
@@ -328,48 +306,8 @@ struct RecordingSettingsView: View {
         } header: {
             Label(L10n.beauty, systemImage: "sparkles")
         } footer: {
-            Text(L10n.beautyDescription + "\n" + L10n.backgroundFooter + "\n" + L10n.captionsDescription)
+            Text(L10n.beautyDescription + "\n" + L10n.captionsDescription)
         }
-    }
-
-    // MARK: - Background helper
-
-    private func backgroundChip(_ mode: BeautyFilterManager.BackgroundMode) -> some View {
-        let isSelected = localBackgroundMode == mode
-        let isLocked = mode != .off && !purchaseManager.isPro
-        return Button(action: {
-            if isLocked {
-                showPaywall = true
-                return
-            }
-            localBackgroundMode = mode
-        }) {
-            VStack(spacing: 4) {
-                Image(systemName: mode.symbolName)
-                    .font(.system(size: 18))
-                    .frame(width: 44, height: 40)
-                Text(mode.displayName)
-                    .font(.caption2)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(isSelected ? Color.blue.opacity(0.25) : Color.white.opacity(0.06))
-            .foregroundColor(isSelected ? .blue : .primary)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 1.5)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(alignment: .topTrailing) {
-                if isLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 9))
-                        .foregroundColor(.orange)
-                        .padding(3)
-                }
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Beauty helpers

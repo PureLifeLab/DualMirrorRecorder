@@ -11,6 +11,12 @@ enum CameraPosition {
     case back
 }
 
+/// 取景页拍摄模式：录像（默认）/ 拍照。拍照模式下主快门 = 白色拍照键，录像模式下 = 红色录制键。
+enum ShootingMode: String {
+    case video
+    case photo
+}
+
 enum CaptureMode: String {
     case dual
     case single
@@ -217,14 +223,19 @@ final class LatestFrameStore: @unchecked Sendable {
 /// 单路照片回调适配器：把照片 ISP 的处理结果交给主线程配对。
 /// AVCapturePhotoOutput 不持有 delegate，拍照期间必须由调用方强引用本对象。
 private final class PhotoCaptureAdapter: NSObject, AVCapturePhotoCaptureDelegate {
-    private let onPhoto: (CVPixelBuffer?) -> Void
+    private let onPhoto: (CVPixelBuffer?, Data?) -> Void
 
-    init(onPhoto: @escaping (CVPixelBuffer?) -> Void) {
+    init(onPhoto: @escaping (CVPixelBuffer?, Data?) -> Void) {
         self.onPhoto = onPhoto
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        onPhoto(error == nil ? Self.processedBuffer(from: photo) : nil)
+        guard error == nil, let data = photo.fileDataRepresentation() else {
+            onPhoto(nil, nil)
+            return
+        }
+        let buffer = Self.processedBuffer(from: data, photo: photo)
+        onPhoto(buffer, data)
     }
 
     /// 取照片 ISP 处理后的像素。统一走 fileDataRepresentation 并应用 EXIF 方向变换：
@@ -233,10 +244,8 @@ private final class PhotoCaptureAdapter: NSObject, AVCapturePhotoCaptureDelegate
     /// 「自拍成片方向不匹配」。编码文件的 EXIF 语义与相册显示一致，
     /// kCGImageSourceCreateThumbnailWithTransform 把旋转+镜像一次性应用到位，
     /// 输出恒为「竖直向上 + 与预览同镜像」，前后置/美颜开关共用同一条确定路径。
-    private static func processedBuffer(from photo: AVCapturePhoto) -> CVPixelBuffer? {
-        guard let data = photo.fileDataRepresentation(),
-              let source = CGImageSourceCreateWithData(data as CFData, nil)
-        else { return nil }
+    private static func processedBuffer(from data: Data, photo: AVCapturePhoto) -> CVPixelBuffer? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         // maxPixelSize = 原图最长边 → 不缩放，只借用带 EXIF 变换的解码
         let dims = photo.resolvedSettings.photoDimensions
         let maxSide = CGFloat(max(dims.width, dims.height))
@@ -299,6 +308,10 @@ class CameraManager: NSObject, ObservableObject {
     @Published var isCameraConfigured = false
     @Published var isReady = false
     @Published var captureMode: CaptureMode = .dual
+    /// 录像 / 拍照模式（默认录像；持久化，重启后恢复）
+    @Published var shootingMode: ShootingMode = .video
+    /// 当前单摄会话是否运行在拍照专用格式上（4:3 12MP、无录像防抖裁剪）
+    @Published private(set) var singlePhotoSessionActive = false
     @Published var singleCameraPosition: CameraPosition = .back
     @Published var singleLens: SingleLens = .wide
     @Published var currentLayout: RecordingLayout = .pictureInPicture
@@ -325,21 +338,24 @@ class CameraManager: NSObject, ObservableObject {
     @Published var beautyIntensity: Float = BeautyFilterManager.defaultBeautyIntensity
     /// Filter style key (FilterStyle.rawValue). Defaults to "original".
     @Published var filterStyleID: String = FilterStyle.original.rawValue
+    /// 双摄画中画自拍小窗相框（PiPFrameStyle.rawValue），默认经典（现状样式）
+    @Published var pipFrameID: String = PiPFrameStyle.classic.rawValue
+    /// 相框描边颜色（PiPFrameColor.rawValue），仅对带边框的款式生效
+    @Published var pipFrameColorID: String = PiPFrameColor.original.rawValue
     /// 局部精修：build 32 起只剩唇色（亮眼/美牙实测无收益，见 BeautyFilterManager.Settings 删减记录）
     @Published var lipTintEnabled = false
     @Published var retouchIntensity: Float = 0.5
-    /// 虚拟背景模式（人像抠像，Pro）
-    @Published var backgroundMode: BeautyFilterManager.BackgroundMode = .off
     /// 是否录制后生成并烧入实时字幕（Pro，端侧语音识别）
     @Published var captionsEnabled = false
     /// 字幕识别语言
     @Published var captionLanguage: CaptionLanguage = .auto
+    /// 录制中屏幕实时字幕（流式端侧识别的当前 partial 文本；非录制时为 nil）
+    @Published var liveCaptionText: String?
 
-    /// Whether any beauty/filter/retouch/background capability is active (drives overlay visibility).
+    /// Whether any beauty/filter/retouch capability is active (drives overlay visibility).
     var isBeautyActive: Bool {
         let style = FilterStyle(rawValue: filterStyleID) ?? .original
-        return beautyEnabled || style != .original
-            || lipTintEnabled || backgroundMode != .off
+        return beautyEnabled || style != .original || lipTintEnabled
     }
 
     @Published var settings: RecordingSettings = RecordingSettings()
@@ -360,6 +376,21 @@ class CameraManager: NSObject, ObservableObject {
     /// Mode switch is only allowed while idle so the active session can be rebuilt safely.
     var canSwitchCaptureMode: Bool {
         !isRecording && !isCountingDown && !isProcessing && !isCapturingPhoto
+    }
+
+    /// 录像 / 拍照模式切换只在空闲态允许（录制中锁定）。
+    var canSwitchShootingMode: Bool {
+        !isRecording && !isCountingDown && !isProcessing && !isCapturingPhoto
+    }
+
+    func setShootingMode(_ mode: ShootingMode) {
+        guard mode != shootingMode, canSwitchShootingMode else { return }
+        shootingMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "shootingMode")
+        // 单摄后置在拍照模式使用 4:3 拍照专用格式，录像模式回到录像格式：切模式时重建会话
+        if captureMode == .single, singleCameraPosition == .back, isCameraConfigured, mainPreviewViewRef != nil {
+            rebuildActiveCameraSession()
+        }
     }
 
     var isSingleMode: Bool {
@@ -431,6 +462,8 @@ class CameraManager: NSObject, ObservableObject {
     private var recordingTimer: Timer?
     private var countdownTimer: Timer?
     private var audioInput: AVCaptureDeviceInput?
+    // 录制期实时字幕：当前会话挂载的音频采样缓冲旁路（不录制，只喂流式识别）
+    private var captionAudioOutput: AVCaptureAudioDataOutput?
     private let sessionQueue = DispatchQueue(label: "com.miduo.DualMirrorRecorder.sessionQueue")
     private let videoProcessingQueue = DispatchQueue(label: "com.miduo.DualMirrorRecorder.videoProcessing", qos: .userInteractive)
 
@@ -482,6 +515,10 @@ class CameraManager: NSObject, ObservableObject {
     private var photoPairDelivered = false
     private var photoCaptureGeneration = 0
     private var photoToastWorkItem: DispatchWorkItem?
+    /// 本次拍照是否发生在录像过程中（决定 toast 文案：抓拍 vs 照片已保存）
+    private var photoCapturedDuringRecording = false
+    /// 单摄拍照“原片↔滤镜”切换触发会话重建的防抖标记
+    private var pendingStyleSessionRebuild = false
     private var beautyOverlayLayer: CALayer?
     private var physicalFrontPreviewLayer: AVCaptureVideoPreviewLayer? // Always tracks physical front camera's layer
     private var pipCameraPreviewLayer: AVCaptureVideoPreviewLayer? // Hardware preview for front camera (smooth when beauty off)
@@ -533,6 +570,9 @@ class CameraManager: NSObject, ObservableObject {
         // Devices without multi-camera support are single-camera only.
         if !AVCaptureMultiCamSession.isMultiCamSupported {
             captureMode = .single
+        }
+        if let raw = d.string(forKey: "shootingMode"), let saved = ShootingMode(rawValue: raw) {
+            shootingMode = saved
         }
     }
 
@@ -587,6 +627,10 @@ class CameraManager: NSObject, ObservableObject {
         if legacyNatural, FilterStyle(rawValue: filterStyleID) == .original {
             filterStyleID = FilterStyle.natural.rawValue
         }
+        let storedFrame = d.string(forKey: "pipFrameID") ?? PiPFrameStyle.classic.rawValue
+        pipFrameID = PiPFrameStyle(rawValue: storedFrame)?.rawValue ?? PiPFrameStyle.classic.rawValue
+        let storedFrameColor = d.string(forKey: "pipFrameColorID") ?? PiPFrameColor.original.rawValue
+        pipFrameColorID = PiPFrameColor(rawValue: storedFrameColor)?.rawValue ?? PiPFrameColor.original.rawValue
         d.removeObject(forKey: "naturalFilterEnabled")
         d.removeObject(forKey: "eyeBrightenEnabled")   // 亮眼：实测把眼周高频抬到 88%，删
         d.removeObject(forKey: "teethWhitenEnabled")   // 美牙：闭嘴时反噬唇色，删
@@ -594,7 +638,7 @@ class CameraManager: NSObject, ObservableObject {
         if d.object(forKey: "retouchIntensity") != nil {
             retouchIntensity = Float(d.double(forKey: "retouchIntensity"))
         }
-        backgroundMode = BeautyFilterManager.BackgroundMode(rawValue: d.string(forKey: "backgroundMode") ?? "") ?? .off
+        d.removeObject(forKey: "backgroundMode")   // 虚拟背景：1.5.0 整条功能移除
         captionsEnabled = d.bool(forKey: "captionsEnabled")
         captionLanguage = CaptionLanguage(rawValue: d.string(forKey: "captionLanguage") ?? "") ?? .auto
     }
@@ -604,9 +648,10 @@ class CameraManager: NSObject, ObservableObject {
         d.set(beautyEnabled, forKey: "beautyEnabled")
         d.set(Double(beautyIntensity), forKey: "beautyIntensity")
         d.set(filterStyleID, forKey: "filterStyleID")
+        d.set(pipFrameID, forKey: "pipFrameID")
+        d.set(pipFrameColorID, forKey: "pipFrameColorID")
         d.set(lipTintEnabled, forKey: "lipTintEnabled")
         d.set(Double(retouchIntensity), forKey: "retouchIntensity")
-        d.set(backgroundMode.rawValue, forKey: "backgroundMode")
         d.set(captionsEnabled, forKey: "captionsEnabled")
         d.set(captionLanguage.rawValue, forKey: "captionLanguage")
     }
@@ -673,22 +718,50 @@ class CameraManager: NSObject, ObservableObject {
     nonisolated private static func applyVideoFormat(
         _ format: AVCaptureDevice.Format,
         to device: AVCaptureDevice,
-        frameRate: VideoFrameRate
+        frameRate: VideoFrameRate,
+        setFrameDuration: Bool = true
     ) {
-        if !CMFormatDescriptionEqual(format.formatDescription, otherFormatDescription: device.activeFormat.formatDescription) {
-            device.activeFormat = format
-        }
-        let requestedFPS = Double(frameRate.rawValue)
-        let maxFPS = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? requestedFPS
-        let minFPS = format.videoSupportedFrameRateRanges.map(\.minFrameRate).min() ?? 1
-        let effectiveFPS = max(minFPS, min(requestedFPS, maxFPS))
-        let duration = CMTime(value: 1, timescale: CMTimeScale(effectiveFPS.rounded()))
-        device.activeVideoMinFrameDuration = duration
-        device.activeVideoMaxFrameDuration = duration
+        // 直接赋值：CMFormatDescriptionEqual 会把同尺寸但帧率能力不同的两个 Format 判为相等，
+        // 导致 30fps→60fps 实际没切到 60fps 格式，后续设帧时长会被 AVFCapture 拒绝崩溃。
+        device.activeFormat = format
+        // 先关 HDR 再设帧时长：部分 HDR 格式在 HDR 打开时对帧时长有额外上限
         if format.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
             device.isVideoHDREnabled = false
         }
+        let requestedFPS = Double(frameRate.rawValue)
+        // 必须以设备实际生效的格式为准：CMFormatDescriptionEqual 对同尺寸、不同帧率能力的
+        // 两个 AVCaptureDevice.Format 可能判为相等，此时 activeFormat 并未切换；若仍按传入
+        // format 的区间去设 activeVideoMinFrameDuration，就会给设备一个非法 duration 抛 NSException。
+        let ranges = device.activeFormat.videoSupportedFrameRateRanges
+        guard !ranges.isEmpty else {
+            return
+        }
+        // 只有目标帧率真正落在某个合法区间里才设置帧时长；不匹配就保持格式默认帧率，
+        // 不再自己造 duration 硬设（超出区间会被 AVFCapture 抛 NSException 崩溃）。
+        guard let range = ranges.first(where: { range in
+            requestedFPS >= Double(range.minFrameRate) - 0.01 && requestedFPS <= Double(range.maxFrameRate) + 0.01
+        }) else {
+            return
+        }
+        let fps = max(Double(range.minFrameRate), min(requestedFPS, Double(range.maxFrameRate)))
+        var duration = CMTime(seconds: 1.0 / fps, preferredTimescale: 600)
+        if range.minFrameDuration.isValid, range.minFrameDuration.value > 0,
+           CMTimeCompare(duration, range.minFrameDuration) < 0 {
+            duration = range.minFrameDuration
+        }
+        if range.maxFrameDuration.isValid, range.maxFrameDuration.value > 0,
+           CMTimeCompare(duration, range.maxFrameDuration) > 0 {
+            duration = range.maxFrameDuration
+        }
+        guard duration.isValid, duration.value > 0 else {
+            return
+        }
+        if !setFrameDuration {
+            return
+        }
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
     }
 
     /// Rear virtual device that wraps ultra-wide + wide (+ telephoto) so lens
@@ -713,7 +786,10 @@ class CameraManager: NSObject, ObservableObject {
     ) -> CGFloat {
         let lower = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0
         guard isVirtualMultiWideDevice(deviceType) else { return lower }
-        return switchOverFactors.first { $0.isFinite && $0 > lower } ?? lower * 2.0
+        // 锁定到主摄/长焦后 minAvailableVideoZoomFactor 会抬高到该 constituent 的切换倍率，
+        // 虚拟倍率标尺的起点始终是超广角全画幅 1.0，不能拿被抬高后的 min 当基准。
+        let baseline = min(lower, 1.0)
+        return switchOverFactors.first { $0.isFinite && $0 > baseline } ?? baseline * 2.0
     }
 
     /// Optical zoom label of the telephoto constituent (3×, 5×, ...), derived
@@ -762,13 +838,14 @@ class CameraManager: NSObject, ObservableObject {
     ) -> CGFloat {
         let lower = minZoom.isFinite && minZoom > 0 ? minZoom : 1.0
         if isVirtualMultiWideDevice(deviceType) {
+            let baseline = min(lower, 1.0)
             let wideBase = wideBaseZoom(
                 deviceType: deviceType,
-                minZoom: lower,
+                minZoom: baseline,
                 switchOverFactors: switchOverFactors
             )
             switch lens {
-            case .ultraWide: return lower
+            case .ultraWide: return baseline
             case .wide: return wideBase
             case .double: return wideBase * 2.0
             case .telephoto:
@@ -790,6 +867,82 @@ class CameraManager: NSObject, ObservableObject {
             minZoom: camera.minAvailableVideoZoomFactor,
             switchOverFactors: camera.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
         )
+    }
+
+    /// 显示档位对应的物理镜头 constituent 类型（虚拟多摄设备内部）。
+    /// 单摄拍照专用格式：选 SDR 的 4:3 格式（如 1920×1440@60，支持 4032×3024 12MP 4:3 拍照）。
+    /// 用 SDR + 较低预览分辨率保证数据流负担小、无 HDR/HLG 色彩链路风险，
+    /// 同时照片走全画幅 4:3 12MP 且不带录像防抖裁剪（等效 24mm）。
+    nonisolated static func photoOptimizedFormat(
+        for device: AVCaptureDevice,
+        preferStreaming: Bool = false
+    ) -> (format: AVCaptureDevice.Format, maxPhotoDim: CMVideoDimensions)? {
+        var best: (format: AVCaptureDevice.Format, maxPhotoDim: CMVideoDimensions)?
+        var bestPhotoArea = 0
+        var bestVideoArea = 0
+        for format in device.formats {
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let w = Int(dims.width), h = Int(dims.height)
+            guard w > 0, h > 0, w > h else { continue }
+            guard abs(Double(w) / Double(h) - 4.0 / 3.0) < 0.02 else { continue }
+            // 需要实时滤镜预览时必须挑较轻的视频流格式（<=3MP，如 1920×1440），否则 BGRA 数据流过重
+            if preferStreaming, w * h > 3_000_000 { continue }
+            let maxFPS = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            guard maxFPS >= 24 else { continue }
+            // 取最大 4:3 拍照档（4032×3024 格式支持 5712×4284 24MP；若系统因未开启 deferred 只回 12MP 也能正常出图）
+            guard let photoDim = format.supportedMaxPhotoDimensions
+                .filter({ d in
+                    let area = Int(d.width) * Int(d.height)
+                    return Int(d.width) > Int(d.height)
+                        && abs(Double(d.width) / Double(d.height) - 4.0 / 3.0) < 0.02
+                        && area >= 8_000_000 && area <= 25_000_000
+                })
+                .max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) else { continue }
+            let photoArea = Int(photoDim.width) * Int(photoDim.height)
+            let videoArea = w * h
+            // 同照片像素档优先更高分辨率的视频格式（4032×3024@30 为完整拍照格式，ISP 处理更接近原生）
+            if photoArea > bestPhotoArea || (photoArea == bestPhotoArea && videoArea > bestVideoArea) {
+                bestPhotoArea = photoArea
+                bestVideoArea = videoArea
+                best = (format, photoDim)
+            }
+        }
+        return best
+    }
+
+    nonisolated static func singleLensConstituentType(for lens: SingleLens) -> AVCaptureDevice.DeviceType? {
+        switch lens {
+        case .ultraWide: return .builtInUltraWideCamera
+        case .wide, .double: return .builtInWideAngleCamera
+        case .telephoto: return .builtInTelephotoCamera
+        }
+    }
+
+    /// 应用单摄镜头档位：在虚拟多摄设备上直接锁定对应物理镜头（iOS 27+ 支持），再设倍率。
+    /// 只靠 videoZoomFactor 跨切换倍率时，系统要等对焦/曝光稳定才换物理镜头，
+    /// 期间会停留在超广角做数字裁切（实测 1× 拍出来是超广角 2.22mm 副摄的数字变焦）。
+    /// 调用前必须已 lockForConfiguration。返回最终应用的 videoZoomFactor。
+    @discardableResult
+    nonisolated static func applySingleLens(_ lens: SingleLens, to camera: AVCaptureDevice, ramping: Bool) -> CGFloat {
+        let virtual = isVirtualMultiWideDevice(camera.deviceType)
+        let target = singleZoomFactor(for: lens, camera: camera)
+        let minZoom: CGFloat = virtual ? 1.0 : camera.minAvailableVideoZoomFactor
+        let clamped = clampZoom(target, min: minZoom, max: maxSingleZoomFactor(for: camera))
+        if virtual {
+            if #available(iOS 27.0, *),
+               camera.isPrimaryConstituentDeviceSwitchingBehaviorLockedWithDeviceSupported,
+               let type = singleLensConstituentType(for: lens),
+               let constituent = camera.constituentDevices.first(where: { $0.deviceType == type }) {
+                camera.setPrimaryConstituentDeviceSwitchingBehaviorLockedWith(constituent)
+            }
+        }
+        camera.cancelVideoZoomRamp()
+        if ramping, abs(camera.videoZoomFactor - clamped) > 0.001 {
+            camera.ramp(toVideoZoomFactor: clamped, withRate: 12.0)
+        } else {
+            camera.videoZoomFactor = clamped
+        }
+        return clamped
     }
 
     nonisolated static func applyTorch(to camera: AVCaptureDevice?, mode: FlashMode, isRecording: Bool) {
@@ -818,7 +971,8 @@ class CameraManager: NSObject, ObservableObject {
         _ device: AVCaptureDevice,
         resolution: VideoResolution,
         frameRate: VideoFrameRate,
-        preferMultiCam: Bool = true
+        preferMultiCam: Bool = true,
+        setFrameDuration: Bool = true
     ) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
@@ -829,7 +983,7 @@ class CameraManager: NSObject, ObservableObject {
             frameRate: frameRate,
             preferMultiCam: preferMultiCam
         ) {
-            applyVideoFormat(format, to: device, frameRate: frameRate)
+            applyVideoFormat(format, to: device, frameRate: frameRate, setFrameDuration: setFrameDuration)
         }
 
         // Ensure continuous auto exposure for proper brightness
@@ -988,13 +1142,12 @@ class CameraManager: NSObject, ObservableObject {
         let mirrorFront = self.mirrorFrontCamera
         let selectedLens = self.singleLens
         let flashAtSetup = self.flashMode
+        let shootingModeAtSetup = self.shootingMode
+        let needsLiveEffectsAtSetup = BeautyFilterManager.needsProcessing(self.effectiveBeautySnapshot())
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             let session = AVCaptureSession()
             session.beginConfiguration()
-            if session.canSetSessionPreset(.high) {
-                session.sessionPreset = .high
-            }
 
             do {
                 let devicePosition: AVCaptureDevice.Position = position == .front ? .front : .back
@@ -1008,21 +1161,49 @@ class CameraManager: NSObject, ObservableObject {
                     }
                     camera = front
                 }
-                try Self.configureVideoFormat(
-                    camera,
-                    resolution: currentSettings.resolution,
-                    frameRate: currentSettings.frameRate,
-                    preferMultiCam: false
-                )
-                let initialZoom = position == .back ? Self.singleZoomFactor(for: selectedLens, camera: camera) : 1.0
+                let photoOptimized = (position == .back && shootingModeAtSetup == .photo)
+                    ? Self.photoOptimizedFormat(for: camera, preferStreaming: needsLiveEffectsAtSetup)
+                    : nil
+                let usePhotoFormat = photoOptimized != nil
+                // 拍照专用会话：需要实时滤镜/美颜预览时挂 BGRA 数据流（配 1920×1440 轻格式）；原片则用最高画质格式不挂流
+                let includeDataOutput = !usePhotoFormat || needsLiveEffectsAtSetup
+                if let pf = photoOptimized {
+                    if session.canSetSessionPreset(.inputPriority) {
+                        session.sessionPreset = .inputPriority
+                    }
+                    // 拍照专用会话：显式关闭自动宽色域管理；仅当设备/格式支持 P3 时才切 P3_D65
+                    // （4032×3024 拍照格式不支持 P3，直接设置会抛 NSException 崩溃）
+                    session.automaticallyConfiguresCaptureDeviceForWideColor = false
+                    try camera.lockForConfiguration()
+                    Self.applyVideoFormat(pf.format, to: camera, frameRate: .fps30)
+                    let p3Supported = pf.format.supportedColorSpaces.contains(where: { (v: AVCaptureColorSpace) -> Bool in
+                        v == .P3_D65
+                    })
+                    if p3Supported, camera.activeColorSpace != .P3_D65 {
+                        camera.activeColorSpace = .P3_D65
+                    }
+                    camera.unlockForConfiguration()
+                } else {
+                    if session.canSetSessionPreset(.high) {
+                        session.sessionPreset = .high
+                    }
+                    try Self.configureVideoFormat(
+                        camera,
+                        resolution: currentSettings.resolution,
+                        frameRate: currentSettings.frameRate,
+                        preferMultiCam: false
+                    )
+                }
+                var initialZoom: CGFloat = 1.0
                 do {
                     try camera.lockForConfiguration()
-                    let maxZoom = Self.maxSingleZoomFactor(for: camera)
-                    camera.videoZoomFactor = Self.clampZoom(
-                        initialZoom,
-                        min: camera.minAvailableVideoZoomFactor,
-                        max: maxZoom
-                    )
+                    if position == .back {
+                        initialZoom = Self.applySingleLens(selectedLens, to: camera, ramping: false)
+                    } else {
+                        initialZoom = Self.clampZoom(1.0, min: camera.minAvailableVideoZoomFactor, max: Self.maxSingleZoomFactor(for: camera))
+                        camera.videoZoomFactor = initialZoom
+                    }
+                    self.currentZoomFactor = initialZoom
                     camera.unlockForConfiguration()
                 } catch {
                     print("Failed to apply initial lens zoom: \(error)")
@@ -1033,7 +1214,8 @@ class CameraManager: NSObject, ObservableObject {
                 session.addInputWithNoConnections(videoInput)
 
                 var audioInput: AVCaptureDeviceInput?
-                if let mic = AVCaptureDevice.default(.builtInMicrophone, for: .audio, position: .unspecified),
+                if !usePhotoFormat,
+                   let mic = AVCaptureDevice.default(.builtInMicrophone, for: .audio, position: .unspecified),
                    let micInput = try? AVCaptureDeviceInput(device: mic),
                    session.canAddInput(micInput) {
                     session.addInputWithNoConnections(micInput)
@@ -1043,60 +1225,82 @@ class CameraManager: NSObject, ObservableObject {
                 let videoPorts = videoInput.ports(for: .video, sourceDeviceType: camera.deviceType, sourceDevicePosition: camera.position)
                 guard let videoPort = videoPorts.first else { throw CameraError.configurationFailed }
 
-                // Single movie output
-                let movieOutput = AVCaptureMovieFileOutput()
-                movieOutput.maxRecordedDuration = CMTime(seconds: 3600, preferredTimescale: 600)
-                guard session.canAddOutput(movieOutput) else { throw CameraError.configurationFailed }
-                session.addOutputWithNoConnections(movieOutput)
+                // Single movie output（拍照专用会话只拍不录：不挂 movie/audio，避免录像防抖裁剪照片）
+                var movieOutput: AVCaptureMovieFileOutput?
+                var captionOutForSession: AVCaptureAudioDataOutput?
+                if !usePhotoFormat {
+                    let mo = AVCaptureMovieFileOutput()
+                    mo.maxRecordedDuration = CMTime(seconds: 3600, preferredTimescale: 600)
+                    guard session.canAddOutput(mo) else { throw CameraError.configurationFailed }
+                    session.addOutputWithNoConnections(mo)
 
-                let movieVideoConn = AVCaptureConnection(inputPorts: [videoPort], output: movieOutput)
-                guard session.canAddConnection(movieVideoConn) else { throw CameraError.configurationFailed }
-                session.addConnection(movieVideoConn)
-                if movieVideoConn.isVideoOrientationSupported { movieVideoConn.videoOrientation = .portrait }
-                if movieVideoConn.isVideoMirroringSupported {
-                    movieVideoConn.automaticallyAdjustsVideoMirroring = false
-                    movieVideoConn.isVideoMirrored = (position == .front && mirrorFront)
-                }
-                if movieVideoConn.isVideoStabilizationSupported {
-                    movieVideoConn.preferredVideoStabilizationMode = currentSettings.stabilizeVideo ? .auto : .off
-                }
-                if let audioInput = audioInput {
-                    let audioPorts = audioInput.ports(for: .audio, sourceDeviceType: audioInput.device.deviceType, sourceDevicePosition: .unspecified)
-                    if !audioPorts.isEmpty {
-                        let movieAudioConn = AVCaptureConnection(inputPorts: audioPorts, output: movieOutput)
-                        if session.canAddConnection(movieAudioConn) {
-                            session.addConnection(movieAudioConn)
+                    let movieVideoConn = AVCaptureConnection(inputPorts: [videoPort], output: mo)
+                    guard session.canAddConnection(movieVideoConn) else { throw CameraError.configurationFailed }
+                    session.addConnection(movieVideoConn)
+                    if movieVideoConn.isVideoOrientationSupported { movieVideoConn.videoOrientation = .portrait }
+                    if movieVideoConn.isVideoMirroringSupported {
+                        movieVideoConn.automaticallyAdjustsVideoMirroring = false
+                        movieVideoConn.isVideoMirrored = (position == .front && mirrorFront)
+                    }
+                    if movieVideoConn.isVideoStabilizationSupported {
+                        movieVideoConn.preferredVideoStabilizationMode = currentSettings.stabilizeVideo ? .auto : .off
+                    }
+                    var captionOutTemp: AVCaptureAudioDataOutput?
+                    if let audioInput = audioInput {
+                        let audioPorts = audioInput.ports(for: .audio, sourceDeviceType: audioInput.device.deviceType, sourceDevicePosition: .unspecified)
+                        if !audioPorts.isEmpty {
+                            let movieAudioConn = AVCaptureConnection(inputPorts: audioPorts, output: mo)
+                            if session.canAddConnection(movieAudioConn) {
+                                session.addConnection(movieAudioConn)
+                            }
+                            // 实时字幕音频旁路：同一麦克风输入只读送流式识别，不参与录制
+                            captionOutTemp = Self.attachCaptionAudioOutput(to: session, audioPorts: audioPorts)
                         }
                     }
+                    captionOutForSession = captionOutTemp
+                    Self.applyMovieOutputSettings(currentSettings, frontOutput: mo, backOutput: nil)
+                    movieOutput = mo
                 }
-                Self.applyMovieOutputSettings(currentSettings, frontOutput: movieOutput, backOutput: nil)
 
                 // Video data output: drives beauty preview and photo fallback on both lenses.
-                let dataOutput = AVCaptureVideoDataOutput()
-                dataOutput.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                ]
-                dataOutput.alwaysDiscardsLateVideoFrames = true
-                guard session.canAddOutput(dataOutput) else { throw CameraError.configurationFailed }
-                session.addOutputWithNoConnections(dataOutput)
-                let dataConn = AVCaptureConnection(inputPorts: [videoPort], output: dataOutput)
-                guard session.canAddConnection(dataConn) else { throw CameraError.configurationFailed }
-                session.addConnection(dataConn)
-                if dataConn.isVideoOrientationSupported { dataConn.videoOrientation = .portrait }
-                if dataConn.isVideoMirroringSupported {
-                    dataConn.automaticallyAdjustsVideoMirroring = false
-                    dataConn.isVideoMirrored = (position == .front && mirrorFront)
+                // 拍照专用会话为全尺寸 4:3 格式（4032×3024 级），BGRA 数据流过重，仅用硬件预览层；
+                // 单摄后置本身不启用美颜预览，照片滤镜仍在拍照渲染时应用。
+                var dataOutput: AVCaptureVideoDataOutput?
+                if includeDataOutput {
+                    let output = AVCaptureVideoDataOutput()
+                    output.videoSettings = [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                    ]
+                    output.alwaysDiscardsLateVideoFrames = true
+                    guard session.canAddOutput(output) else { throw CameraError.configurationFailed }
+                    session.addOutputWithNoConnections(output)
+                    let dataConn = AVCaptureConnection(inputPorts: [videoPort], output: output)
+                    guard session.canAddConnection(dataConn) else { throw CameraError.configurationFailed }
+                    session.addConnection(dataConn)
+                    if dataConn.isVideoOrientationSupported { dataConn.videoOrientation = .portrait }
+                    if dataConn.isVideoMirroringSupported {
+                        dataConn.automaticallyAdjustsVideoMirroring = false
+                        dataConn.isVideoMirrored = (position == .front && mirrorFront)
+                    }
+                    dataOutput = output
                 }
 
                 // Single photo output
                 let photoOutput = AVCapturePhotoOutput()
                 photoOutput.maxPhotoQualityPrioritization = .quality
-                photoOutput.isHighResolutionCaptureEnabled = true
+                let supPhotoDims = camera.activeFormat.supportedMaxPhotoDimensions
                 guard session.canAddOutput(photoOutput) else { throw CameraError.configurationFailed }
                 session.addOutputWithNoConnections(photoOutput)
                 let photoConn = AVCaptureConnection(inputPorts: [videoPort], output: photoOutput)
                 guard session.canAddConnection(photoConn) else { throw CameraError.configurationFailed }
                 session.addConnection(photoConn)
+                // maxPhotoDimensions 必须在输出已加入会话且格式确定后设置，早于 addOutput 会抛 NSInvalidArgumentException
+                if let pf = photoOptimized {
+                    // 12MP 档（24MP 需 deferred photo delivery 才真正给 24MP，这里不请求）
+                    photoOutput.maxPhotoDimensions = pf.maxPhotoDim
+                } else if let maxDim = supPhotoDims.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
+                    photoOutput.maxPhotoDimensions = maxDim
+                }
                 if photoConn.isVideoOrientationSupported { photoConn.videoOrientation = .portrait }
                 if photoConn.isVideoMirroringSupported {
                     photoConn.automaticallyAdjustsVideoMirroring = false
@@ -1129,7 +1333,8 @@ class CameraManager: NSObject, ObservableObject {
                     overlayLayer.masksToBounds = true
                     previewView.layer.addSublayer(overlayLayer)
 
-                    let needsBeauty = BeautyFilterManager.needsProcessing(self.effectiveBeautySnapshot())
+                    // 无数据流（原片拍照专用会话）不能用美颜 overlay 层，保持硬件预览可见
+                    let needsBeauty = includeDataOutput && BeautyFilterManager.needsProcessing(self.effectiveBeautySnapshot())
                     previewLayer.isHidden = needsBeauty
                     overlayLayer.isHidden = !needsBeauty
 
@@ -1145,7 +1350,9 @@ class CameraManager: NSObject, ObservableObject {
                     self.singleMovieOutput = movieOutput
                     self.singleVideoDataOutput = dataOutput
                     self.singlePhotoOutput = photoOutput
+                    self.singlePhotoSessionActive = usePhotoFormat
                     self.physicalBackCamera = camera.position == .back ? camera : nil
+                    self.captionAudioOutput = captionOutForSession
                     if position == .back, !self.availableSingleLenses.contains(selectedLens) {
                         self.singleLens = .wide
                         UserDefaults.standard.set(SingleLens.wide.rawValue, forKey: "singleLens")
@@ -1158,16 +1365,19 @@ class CameraManager: NSObject, ObservableObject {
                     os_log("[Startup] single camera configured after %{public}.3fs", log: startupLog, type: .info, elapsed)
                 }
 
-                dataOutput.setSampleBufferDelegate(self, queue: self.videoProcessingQueue)
+                dataOutput?.setSampleBufferDelegate(self, queue: self.videoProcessingQueue)
                 self.singleModeGate.setEnabled(true)
                 self.currentZoomFactor = initialZoom
                 session.startRunning()
+                // 重建会话后补应用曝光/对焦/白平衡锁（applySettings 走重建分支时不会走原地 applyCameraSettings）
+                Self.applyCameraSettings(currentSettings, to: camera, preferMultiCam: false, applyFormat: false)
                 Self.applyTorch(to: camera, mode: flashAtSetup, isRecording: false)
             } catch {
                 print("Single camera setup failed: \(error)")
                 self.singleModeGate.setEnabled(false)
                 DispatchQueue.main.async {
                     self.isConfiguringSession = false
+                    self.singlePhotoSessionActive = false
                     self.cameraError = L10n.cameraSetupFailed
                 }
             }
@@ -1230,8 +1440,13 @@ class CameraManager: NSObject, ObservableObject {
 
                 // Configure cameras with SDR mode (disable HDR) for correct preview rendering
                 // iPhone 12+ front camera defaults to Smart HDR, which causes dark preview on SDR displays
-                try Self.configureVideoFormat(frontCam, resolution: currentSettings.resolution, frameRate: currentSettings.frameRate)
-                try Self.configureVideoFormat(backCam, resolution: currentSettings.resolution, frameRate: currentSettings.frameRate)
+                // 双摄 MultiCam 会话下手动设 activeVideoMinFrameDuration 会抛 NSException：
+                // 60fps 档实测必崩，30fps / 2.7K / 4K 档在格式循环触发会话重建时同样会崩
+                // （2026-12-31 22:44–23:05 连续崩溃报告均指向 setupCameras → setActiveVideoMinFrameDuration:）。
+                // 帧率按 activeFormat 的合法区间设置（applyVideoFormat 会按设备实际生效格式的区间钳制）。
+                let setDur = true
+                try Self.configureVideoFormat(frontCam, resolution: currentSettings.resolution, frameRate: currentSettings.frameRate, setFrameDuration: setDur)
+                try Self.configureVideoFormat(backCam, resolution: currentSettings.resolution, frameRate: currentSettings.frameRate, setFrameDuration: setDur)
 
                 let frontDeviceInput = try AVCaptureDeviceInput(device: frontCam)
                 let backDeviceInput = try AVCaptureDeviceInput(device: backCam)
@@ -1303,6 +1518,13 @@ class CameraManager: NSObject, ObservableObject {
                     let conn = AVCaptureConnection(inputPorts: backAudioPorts, output: backOutput)
                     if session.canAddConnection(conn) { session.addConnection(conn) }
                 }
+
+                // 实时字幕音频旁路（多机 session 音频允许同一输入接多路输出）
+                var captionOutTemp: AVCaptureAudioDataOutput?
+                if !backAudioPorts.isEmpty {
+                    captionOutTemp = Self.attachCaptionAudioOutput(to: session, audioPorts: backAudioPorts)
+                }
+                let captionOutForSession = captionOutTemp
 
                 // Apply codec / bitrate / microphone / stabilization settings to outputs
                 Self.applyMovieOutputSettings(currentSettings, frontOutput: frontOutput, backOutput: backOutput)
@@ -1438,11 +1660,12 @@ class CameraManager: NSObject, ObservableObject {
                     mainPreviewView.layer.addSublayer(mainLayer)
 
                     // PiP: Hardware preview layer (bottom) + Beauty overlay (top)
-                    pipPreviewLayer.frame = pipPreviewView.bounds
+                    let pipVideoFrame = self.pipVideoFrame(for: pipPreviewView)
+                    pipPreviewLayer.frame = pipVideoFrame
                     pipPreviewView.layer.addSublayer(pipPreviewLayer)
 
                     let pipRenderLayer = CALayer()
-                    pipRenderLayer.frame = pipPreviewView.bounds
+                    pipRenderLayer.frame = pipVideoFrame
                     pipRenderLayer.contentsGravity = .resizeAspectFill
                     pipRenderLayer.masksToBounds = true
                     pipPreviewView.layer.addSublayer(pipRenderLayer)
@@ -1466,8 +1689,11 @@ class CameraManager: NSObject, ObservableObject {
                     self.multiCamSession = session
                     self.mainPreviewViewRef = mainPreviewView
                     self.pipPreviewViewRef = pipPreviewView
+                    // 会话重建已清空小窗子层（含相框层），通知预览容器按当前相框重新挂载
+                    NotificationCenter.default.post(name: .cameraManagerSettingsChanged, object: nil)
                     // Physical back camera (the one with torch)
                     self.physicalBackCamera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                    self.captionAudioOutput = captionOutForSession
 
                     if beautyOutputAdded {
                         self.beautyVideoDataOutput = beautyDataOutput
@@ -1501,6 +1727,9 @@ class CameraManager: NSObject, ObservableObject {
                 os_log("[Startup] session.startRunning() start", log: startupLog, type: .info)
                 session.startRunning()
                 os_log("[Startup] session.startRunning() done", log: startupLog, type: .info)
+                // 重建会话后补应用曝光/对焦/白平衡锁
+                Self.applyCameraSettings(currentSettings, to: backCam, applyFormat: false)
+                Self.applyCameraSettings(currentSettings, to: frontCam, applyFormat: false)
                 let torchCamera = frontCam.position == .back ? frontCam : (backCam.position == .back ? backCam : nil)
                 Self.applyTorch(to: torchCamera, mode: flashAtSetup, isRecording: false)
 
@@ -1577,6 +1806,7 @@ class CameraManager: NSObject, ObservableObject {
             pendingRecordingCount = 1
             startRecordingTimer()
             applyFlashModeToActiveDevice()
+            startLiveCaptionIfNeeded()
             return
         }
 
@@ -1623,6 +1853,7 @@ class CameraManager: NSObject, ObservableObject {
         pendingRecordingCount = 2
         startRecordingTimer()
         applyFlashModeToActiveDevice()
+        startLiveCaptionIfNeeded()
     }
 
     func pauseRecording() {
@@ -1642,6 +1873,7 @@ class CameraManager: NSObject, ObservableObject {
         isPaused = true
         pauseStartDate = Date()
         recordingTimer?.invalidate()
+        stopLiveCaption()
     }
 
     func resumeRecording() {
@@ -1662,6 +1894,7 @@ class CameraManager: NSObject, ObservableObject {
         }
         isPaused = false
         startRecordingTimer()
+        startLiveCaptionIfNeeded()
     }
 
     func stopRecording() {
@@ -1676,6 +1909,7 @@ class CameraManager: NSObject, ObservableObject {
         recordingDuration = 0  // Reset timer to initial state
         stopRecordingTimer()
         applyFlashModeToActiveDevice()
+        stopLiveCaption()
     }
 
     private func startRecordingTimer() {
@@ -1738,11 +1972,14 @@ class CameraManager: NSObject, ObservableObject {
     /// 双摄拍照入口。主路径走照片 ISP（AVCapturePhotoOutput，Smart HDR / 多帧降噪，
     /// 与系统相机同一套成像处理）；照片输出不可用或配对失败时回退视频帧抓帧。
     func captureDualPhoto() {
+        let snapWhileRecording = isRecording
         if captureMode == .single {
+            photoCapturedDuringRecording = snapWhileRecording
             captureSinglePhoto()
             return
         }
         guard isCameraConfigured, !isCapturingPhoto, !isProcessing, !isCountingDown else { return }
+        photoCapturedDuringRecording = snapWhileRecording
 
         isCapturingPhoto = true
         photoFlash = true
@@ -1752,7 +1989,7 @@ class CameraManager: NSObject, ObservableObject {
 
         let isPro = PurchaseManager.shared.isPro
         let snapshot = effectiveBeautySnapshot()
-        // 基础人像美颜对所有用户生效（默认关闭，可在设置开启）；滤镜/精修/抠像等进阶效果已在
+        // 基础人像美颜对所有用户生效（默认关闭，可在设置开启）；滤镜/精修等进阶效果已在
         // effectiveBeautySnapshot 中按 Pro 剥离，这里只看是否还有任何需要处理的效果。
         let applyEffects = BeautyFilterManager.needsProcessing(snapshot)
         let canvas = PhotoComposer.outputSize(for: settings.resolution)
@@ -1782,12 +2019,16 @@ class CameraManager: NSObject, ObservableObject {
 
         let showBranding = !isPro
         let beauty = beautyFilterManager
+        let pipFrame = effectivePipFrame
+        let pipFrameColor = effectivePipFrameColor
+        let pipAnchor = currentPiPAnchor
 
         // 合成与保存两条拍照路径共用（主线程触发，内部 hop 到 videoProcessingQueue）
         let composeAndSave: (CVPixelBuffer, CVPixelBuffer) -> Void = { [weak self] rear, selfie in
             self?.renderAndSaveDualPhoto(rear: rear, selfie: selfie, canvas: canvas, layout: layout,
                                          swapped: swapped, applyEffects: applyEffects, snapshot: snapshot,
-                                         beauty: beauty, watermark: watermark, showBranding: showBranding)
+                                         beauty: beauty, watermark: watermark, showBranding: showBranding,
+                                         pipFrame: pipFrame, pipFrameColor: pipFrameColor, pipAnchor: pipAnchor)
         }
 
         // 拍照主路径：照片 ISP 与系统相机同一套处理；失败/不可用回退视频帧
@@ -1816,7 +2057,14 @@ class CameraManager: NSObject, ObservableObject {
         let isPro = PurchaseManager.shared.isPro
         let snapshot = effectiveBeautySnapshot()
         let applyEffects = BeautyFilterManager.needsProcessing(snapshot)
-        let cropTemplate = currentAspectRatio
+        // 拍照专用会话出 4:3 全画幅（.original 直接保存 4:3 12MP，对齐原生照片模式）；
+        // 录像格式会话的 16:9 高像素图仍按取景框 9:16 居中裁切。
+        let cropTemplate: AspectRatioTemplate
+        if currentAspectRatio == .original {
+            cropTemplate = singlePhotoSessionActive ? .original : .r9_16
+        } else {
+            cropTemplate = currentAspectRatio
+        }
         let position = isRecording ? recordingSinglePosition : singleCameraPosition
 
         let watermark: CompositeBaker.Watermark?
@@ -1843,9 +2091,10 @@ class CameraManager: NSObject, ObservableObject {
         let showBranding = !isPro
         let beauty = beautyFilterManager
 
-        let composeAndSave: (CVPixelBuffer) -> Void = { [weak self] buffer in
+        let composeAndSave: (CVPixelBuffer, Data?) -> Void = { [weak self] buffer, rawData in
             self?.renderAndSaveSinglePhoto(
                 buffer: buffer,
+                rawData: rawData,
                 cropTemplate: cropTemplate,
                 applyEffects: applyEffects,
                 snapshot: snapshot,
@@ -1865,18 +2114,19 @@ class CameraManager: NSObject, ObservableObject {
                 self.exportMessage = L10n.photoNotReady
                 return
             }
-            composeAndSave(buffer)
+            composeAndSave(buffer, nil)
         }
 
         if let output = singlePhotoOutput {
             photoCaptureGeneration += 1
             let generation = photoCaptureGeneration
             singlePhotoDelivered = false
-            let adapter = PhotoCaptureAdapter { [weak self] buffer in
+            let adapter = PhotoCaptureAdapter { [weak self] buffer, rawData in
                 DispatchQueue.main.async {
                     self?.finishSinglePhoto(
                         generation: generation,
                         buffer: buffer,
+                        rawData: rawData,
                         then: composeAndSave,
                         fallback: fallbackFromFrames
                     )
@@ -1884,10 +2134,11 @@ class CameraManager: NSObject, ObservableObject {
             }
             photoCaptureAdapters = [adapter]
             output.capturePhoto(with: makePhotoSettings(for: output), delegate: adapter)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
                 self?.finishSinglePhoto(
                     generation: generation,
                     buffer: nil,
+                    rawData: nil,
                     then: composeAndSave,
                     fallback: fallbackFromFrames
                 )
@@ -1900,14 +2151,15 @@ class CameraManager: NSObject, ObservableObject {
     private func finishSinglePhoto(
         generation: Int,
         buffer: CVPixelBuffer?,
-        then: @escaping (CVPixelBuffer) -> Void,
+        rawData: Data?,
+        then: @escaping (CVPixelBuffer, Data?) -> Void,
         fallback: @escaping () -> Void
     ) {
         guard generation == photoCaptureGeneration, !singlePhotoDelivered else { return }
         singlePhotoDelivered = true
         photoCaptureAdapters = []
         if let buffer = buffer {
-            then(buffer)
+            then(buffer, rawData)
         } else {
             fallback()
         }
@@ -1915,6 +2167,7 @@ class CameraManager: NSObject, ObservableObject {
 
     private func renderAndSaveSinglePhoto(
         buffer: CVPixelBuffer,
+        rawData: Data?,
         cropTemplate: AspectRatioTemplate,
         applyEffects: Bool,
         snapshot: BeautyFilterManager.Settings,
@@ -1922,6 +2175,15 @@ class CameraManager: NSObject, ObservableObject {
         watermark: CompositeBaker.Watermark?,
         showBranding: Bool
     ) {
+        // 原片 / 无裁切 / 无水印 / 无品牌角标：直接保存 ISP 原始 JPEG（保留 Display P3、不经二次压缩）
+        if let raw = rawData,
+           cropTemplate == .original,
+           !applyEffects,
+           watermark == nil,
+           !showBranding {
+            deliverRawPhoto(raw)
+            return
+        }
         videoProcessingQueue.async { [weak self] in
             let cgImage = PhotoComposer.renderSinglePhoto(
                 source: buffer,
@@ -1950,7 +2212,7 @@ class CameraManager: NSObject, ObservableObject {
     }
 
     /// 照片 ISP 双拍：同时触发两路 PhotoOutput，两路都到达后交给 then；
-    /// 任一路失败或 1.2s 内未齐，用最近视频帧补位（补不齐则走 fallback 报「画面未就绪」）。
+    /// 任一路失败或 5s 内未齐，用最近视频帧补位（补不齐则走 fallback 报「画面未就绪」）。
     private func captureViaPhotoISP(
         rearOutput: AVCapturePhotoOutput,
         selfieOutput: AVCapturePhotoOutput,
@@ -1962,7 +2224,7 @@ class CameraManager: NSObject, ObservableObject {
         let generation = photoCaptureGeneration
         photoPairDelivered = false
 
-        let adapterRear = PhotoCaptureAdapter { [weak self] buffer in
+        let adapterRear = PhotoCaptureAdapter { [weak self] buffer, _ in
             guard let self = self else { return }
             if let buffer = buffer { pairStore.setRear(buffer) }
             DispatchQueue.main.async {
@@ -1970,7 +2232,7 @@ class CameraManager: NSObject, ObservableObject {
                                      force: buffer == nil, then: then, fallback: fallback)
             }
         }
-        let adapterSelfie = PhotoCaptureAdapter { [weak self] buffer in
+        let adapterSelfie = PhotoCaptureAdapter { [weak self] buffer, _ in
             guard let self = self else { return }
             if let buffer = buffer { pairStore.setSelfie(buffer) }
             DispatchQueue.main.async {
@@ -1986,7 +2248,7 @@ class CameraManager: NSObject, ObservableObject {
         print("[Photo] photo-ISP capture triggered generation=\(generation)")
 
         // 超时兜底：个别机型照片回调偶发不来，用视频帧补位保证拍照总能出图
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
             self?.finishPhotoPair(generation: generation, pairStore: pairStore,
                                   force: true, then: then, fallback: fallback)
         }
@@ -2003,6 +2265,11 @@ class CameraManager: NSObject, ObservableObject {
         // QualityPrioritization 不是 Comparable（iOS 26 SDK），用 rawValue 比较
         if output.maxPhotoQualityPrioritization.rawValue >= AVCapturePhotoOutput.QualityPrioritization.quality.rawValue {
             settings.photoQualityPrioritization = .quality
+        }
+        // settings 的 maxPhotoDimensions 默认取最小档；不显式跟随 output 的最大档会一直按 1080p 出图
+        let outputMax = output.maxPhotoDimensions
+        if outputMax.width > 0, outputMax.height > 0 {
+            settings.maxPhotoDimensions = outputMax
         }
         return settings
     }
@@ -2050,7 +2317,10 @@ class CameraManager: NSObject, ObservableObject {
         snapshot: BeautyFilterManager.Settings,
         beauty: BeautyFilterManager,
         watermark: CompositeBaker.Watermark?,
-        showBranding: Bool
+        showBranding: Bool,
+        pipFrame: PiPFrameStyle,
+        pipFrameColor: PiPFrameColor,
+        pipAnchor: CGPoint?
     ) {
         videoProcessingQueue.async { [weak self] in
             let cgImage = PhotoComposer.renderPhoto(
@@ -2063,7 +2333,10 @@ class CameraManager: NSObject, ObservableObject {
                 beautySettings: snapshot,
                 beauty: beauty,
                 watermark: watermark,
-                showBranding: showBranding
+                showBranding: showBranding,
+                frame: pipFrame,
+                frameColor: pipFrameColor,
+                pipAnchor: pipAnchor
             )
             self?.deliverRenderedPhoto(cgImage)
         }
@@ -2104,7 +2377,28 @@ class CameraManager: NSObject, ObservableObject {
                 self.isCapturingPhoto = false
                 switch result {
                 case .success:
-                    self.showPhotoToast(L10n.photoSaved)
+                    self.showPhotoToast(self.photoCapturedDuringRecording ? L10n.photoSnapSaved : L10n.photoSaved)
+                case .failure(let error as PhotoComposer.SaveError) where error == .permissionDenied:
+                    self.exportMessage = L10n.saveToAlbumPermissionDenied
+                case .failure:
+                    self.exportMessage = L10n.photoFailed
+                }
+            }
+        }
+    }
+
+    /// 直接保存 ISP 原始 JPEG：保留 Display P3 与原始锐度，避免解码→重绘→再编码的二次损失。
+    private func deliverRawPhoto(_ data: Data) {
+        print("[Photo] raw ISP saved \(data.count) bytes")
+        if let record = PhotoStorageManager.shared.registerPhoto(jpegData: data) {
+            print("[Photo] saved local copy: \(record.fileName)")
+        }
+        PhotoComposer.savePhotoDataToLibrary(data) { result in
+            DispatchQueue.main.async {
+                self.isCapturingPhoto = false
+                switch result {
+                case .success:
+                    self.showPhotoToast(self.photoCapturedDuringRecording ? L10n.photoSnapSaved : L10n.photoSaved)
                 case .failure(let error as PhotoComposer.SaveError) where error == .permissionDenied:
                     self.exportMessage = L10n.saveToAlbumPermissionDenied
                 case .failure:
@@ -2129,34 +2423,76 @@ class CameraManager: NSObject, ObservableObject {
         let snapshot = effectiveBeautySnapshot()
         beautyFilterManager.updateSettings(snapshot)
         persistBeautySettings()
-        // Toggle between hardware preview layer and beauty overlay based on settings
         let needsBeauty = BeautyFilterManager.needsProcessing(snapshot)
+        // 单摄后置拍照专用会话：原片用最高画质格式（无数据流），有滤镜/美颜时换轻量视频流格式以支持实时预览；
+        // 两者切换时重建会话，避免黑屏或滤镜不生效。
+        if captureMode == .single, singleCameraPosition == .back, singlePhotoSessionActive, isCameraConfigured {
+            let hasStream = singleVideoDataOutput != nil
+            if needsBeauty != hasStream, canSwitchShootingMode, mainPreviewViewRef != nil, !isConfiguringSession {
+                // 合并同轮多次切换，避免风格面板连点触发重复重建
+                if !pendingStyleSessionRebuild {
+                    pendingStyleSessionRebuild = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        self.pendingStyleSessionRebuild = false
+                        guard self.captureMode == .single, self.singleCameraPosition == .back,
+                              self.singlePhotoSessionActive, self.isCameraConfigured,
+                              !self.isConfiguringSession, self.canSwitchShootingMode,
+                              self.mainPreviewViewRef != nil else { return }
+                        let wantStream = BeautyFilterManager.needsProcessing(self.effectiveBeautySnapshot())
+                        let hasStreamNow = self.singleVideoDataOutput != nil
+                        if wantStream != hasStreamNow {
+                            self.rebuildActiveCameraSession()
+                        }
+                    }
+                }
+                return
+            }
+        }
+        // Toggle between hardware preview layer and beauty overlay based on settings
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if self.captureMode == .single {
-                self.frontPreviewLayer?.isHidden = needsBeauty
+                if self.singlePhotoSessionActive && self.singleVideoDataOutput == nil {
+                    // 拍照专用会话且无 BGRA 数据流：硬件预览保持常亮，避免切风格后黑屏
+                    self.frontPreviewLayer?.isHidden = false
+                    self.beautyOverlayLayer?.isHidden = true
+                } else {
+                    self.frontPreviewLayer?.isHidden = needsBeauty
+                    self.beautyOverlayLayer?.isHidden = !needsBeauty
+                }
             } else {
                 self.pipCameraPreviewLayer?.isHidden = needsBeauty
+                self.beautyOverlayLayer?.isHidden = !needsBeauty
             }
-            self.beautyOverlayLayer?.isHidden = !needsBeauty
         }
     }
 
-    /// 实际生效的美颜设置快照（预览与导出共用）。
-    /// 基础人像美颜（脸部分区磨皮 + 美白/调色）对全部用户开放（默认关闭，可在设置开启）；
-    /// 滤镜风格、局部精修、虚拟背景仍为 Pro 能力，未解锁时在此统一剥离，
+    /// 实际生效的美颜设置快照（预览与导出共用）。    /// 基础人像美颜（脸部分区磨皮 + 美白/调色）对全部用户开放（默认关闭，可在设置开启）；
+    /// 滤镜风格与局部精修仍为 Pro 能力，未解锁时在此统一剥离，
     /// 避免「预览有、导出没有」或「Pro 过期后仍免费使用」的不一致。
     /// 注意：仅清洗生效快照，原始字段仍由 persistBeautySettings 原样持久化。
+    // 预览小窗当前锚点（中心点相对预览容器的比例 0..1）：拖动/点按即时同步进来，
+    // 拍照与视频合成按同一比例摆窗；nil = 用户未移动过，合成回退右上角默认位。
+    private(set) var currentPiPAnchor: CGPoint?
+    func setPiPAnchor(_ anchor: CGPoint) {
+        currentPiPAnchor = anchor
+    }
+
     func effectiveBeautySnapshot() -> BeautyFilterManager.Settings {
         var s = beautySnapshotForBake()
+        // 美颜只作用于前置摄像头：单摄后置镜头时不生效（双摄恒有自拍流，不受影响）。
+        // 收口在生效快照里，实时预览 / 拍照 / 烘片自动同口径，避免「预览没磨皮、成片有」类分叉。
+        if captureMode == .single && singleCameraPosition != .front {
+            s.beautyEnabled = false
+        }
         guard !PurchaseManager.shared.isPro else { return s }
         s.filterStyleID = FilterStyle.original.rawValue
         s.lipTintEnabled = false
-        s.backgroundMode = .off
         return s
     }
 
-    /// 当前美颜/滤镜/背景设置的快照，供录制后烘片（EffectBaker）使用。
+    /// 当前美颜/滤镜设置的快照，供录制后烘片（EffectBaker）使用。
     func beautySnapshotForBake() -> BeautyFilterManager.Settings {
         let style = FilterStyle(rawValue: filterStyleID) ?? .original
         return BeautyFilterManager.Settings(
@@ -2164,9 +2500,41 @@ class CameraManager: NSObject, ObservableObject {
             beautyIntensity: beautyIntensity,
             filterStyleID: style.rawValue,
             lipTintEnabled: lipTintEnabled,
-            retouchIntensity: retouchIntensity,
-            backgroundMode: backgroundMode
+            retouchIntensity: retouchIntensity
         )
+    }
+
+    /// 模式条 / 风格库切换滤镜风格的统一入口：写入并发布后立刻同步实时预览与持久化，
+    /// 避免调用方漏掉 `syncBeautySettings()` 造成「预览没变、导出变了」这类半生效。
+    func selectFilterStyle(_ style: FilterStyle) {
+        guard filterStyleID != style.rawValue else { return }
+        filterStyleID = style.rawValue
+        syncBeautySettings()
+    }
+
+    /// 实际生效的小窗相框：非 Pro 回落经典（与 effectiveBeautySnapshot 的 Pro 剥离同口径）。
+    var effectivePipFrame: PiPFrameStyle {
+        let style = PiPFrameStyle(rawValue: pipFrameID) ?? .classic
+        if !style.isFree && !PurchaseManager.shared.isPro { return .classic }
+        return style
+    }
+
+    func selectPipFrame(_ style: PiPFrameStyle) {
+        guard pipFrameID != style.rawValue else { return }
+        pipFrameID = style.rawValue
+        UserDefaults.standard.set(style.rawValue, forKey: "pipFrameID")
+        NotificationCenter.default.post(name: .cameraManagerSettingsChanged, object: nil)
+    }
+
+    var effectivePipFrameColor: PiPFrameColor {
+        PiPFrameColor(rawValue: pipFrameColorID) ?? .original
+    }
+
+    func selectPipFrameColor(_ color: PiPFrameColor) {
+        guard pipFrameColorID != color.rawValue else { return }
+        pipFrameColorID = color.rawValue
+        UserDefaults.standard.set(color.rawValue, forKey: "pipFrameColorID")
+        NotificationCenter.default.post(name: .cameraManagerSettingsChanged, object: nil)
     }
 
     func switchLayout() {
@@ -2187,6 +2555,8 @@ class CameraManager: NSObject, ObservableObject {
             singleCameraPosition = singleCameraPosition == .front ? .back : .front
             UserDefaults.standard.set(singleCameraPosition == .front ? "front" : "back", forKey: "singleCameraPosition")
             rebuildActiveCameraSession()
+            // 换前后置后重推生效快照：实时管线里的滤镜管理器要立刻反映美颜门控
+            syncBeautySettings()
             return
         }
         guard !isRecording else { return }
@@ -2212,17 +2582,18 @@ class CameraManager: NSObject, ObservableObject {
                 mainView.layer.addSublayer(pipLayer)
             }
 
-            previewLayer.frame = pipView.bounds
+            previewLayer.frame = pipVideoFrame(for: pipView)
             pipView.layer.addSublayer(previewLayer)
         } else {
             // Normal: rear (previewLayer) on main, selfie+beauty (renderLayer) + hardware preview on pip
             previewLayer.frame = mainView.bounds
             mainView.layer.addSublayer(previewLayer)
 
-            renderLayer.frame = pipView.bounds
+            let photoFrame = pipVideoFrame(for: pipView)
+            renderLayer.frame = photoFrame
             pipView.layer.addSublayer(renderLayer)
             if let pipLayer = pipCameraPreviewLayer {
-                pipLayer.frame = pipView.bounds
+                pipLayer.frame = photoFrame
                 pipView.layer.addSublayer(pipLayer)
             }
         }
@@ -2255,16 +2626,7 @@ class CameraManager: NSObject, ObservableObject {
         sessionQueue.async {
             do {
                 try camera.lockForConfiguration()
-                let target = Self.singleZoomFactor(for: lens, camera: camera)
-                let clamped = Self.clampZoom(
-                    target,
-                    min: camera.minAvailableVideoZoomFactor,
-                    max: Self.maxSingleZoomFactor(for: camera)
-                )
-                if abs(camera.videoZoomFactor - clamped) > 0.001 {
-                    camera.cancelVideoZoomRamp()
-                    camera.ramp(toVideoZoomFactor: clamped, withRate: 12.0)
-                }
+                let clamped = Self.applySingleLens(lens, to: camera, ramping: true)
                 self.currentZoomFactor = clamped
                 camera.unlockForConfiguration()
             } catch {
@@ -2295,9 +2657,45 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// 分辨率/帧率变化是否需要重建会话。运行中原地改 multiCam activeFormat + frameDuration 会抛
+    /// NSException 崩溃（setActiveVideoMinFrameDuration），统一改为重建会话（与切双摄/单摄同路径）。
+    nonisolated private static func cameraFormatNeedsUpdate(
+        _ camera: AVCaptureDevice,
+        settings: RecordingSettings,
+        preferMultiCam: Bool
+    ) -> Bool {
+        guard let target = selectVideoFormat(
+            for: camera,
+            resolution: settings.resolution,
+            frameRate: settings.frameRate,
+            preferMultiCam: preferMultiCam
+        ) else { return false }
+        // 直接比 Format 对象身份：同尺寸不同帧率能力的两个 Format 的 formatDescription 可能相等，
+        // 再用 activeVideoMinFrameDuration 比对会在“多摄未显式设帧时长”时误判并反复重建会话。
+        return camera.activeFormat !== target
+    }
+
+    private func formatChangeRequiresRebuild(_ settings: RecordingSettings) -> Bool {
+        if captureMode == .single {
+            if singlePhotoSessionActive { return false }
+            guard let camera = singleCamera else { return false }
+            return Self.cameraFormatNeedsUpdate(camera, settings: settings, preferMultiCam: false)
+        }
+        for camera in [backCamera, frontCamera].compactMap({ $0 }) {
+            if Self.cameraFormatNeedsUpdate(camera, settings: settings, preferMultiCam: true) {
+                return true
+            }
+        }
+        return false
+    }
+
     func applySettings() {
         guard !isRecording else { return }
         let currentSettings = self.settings
+        if formatChangeRequiresRebuild(currentSettings), isCameraConfigured, mainPreviewViewRef != nil {
+            rebuildActiveCameraSession()
+            return
+        }
         if captureMode == .single {
             let camera = singleCamera
             let output = singleMovieOutput
@@ -2305,7 +2703,7 @@ class CameraManager: NSObject, ObservableObject {
             let bias = exposureBias
             sessionQueue.async {
                 session?.beginConfiguration()
-                Self.applyCameraSettings(currentSettings, to: camera, preferMultiCam: false)
+                Self.applyCameraSettings(currentSettings, to: camera, preferMultiCam: false, applyFormat: false)
                 if let camera = camera {
                     do {
                         try camera.lockForConfiguration()
@@ -2340,8 +2738,8 @@ class CameraManager: NSObject, ObservableObject {
         let session = self.multiCamSession
         sessionQueue.async {
             session?.beginConfiguration()
-            Self.applyCameraSettings(currentSettings, to: backCam)
-            Self.applyCameraSettings(currentSettings, to: frontCam)
+            Self.applyCameraSettings(currentSettings, to: backCam, applyFormat: false)
+            Self.applyCameraSettings(currentSettings, to: frontCam, applyFormat: false)
             Self.applyMovieOutputSettings(currentSettings, frontOutput: frontOutput, backOutput: backOutput)
             session?.commitConfiguration()
         }
@@ -2350,7 +2748,8 @@ class CameraManager: NSObject, ObservableObject {
     nonisolated private static func applyCameraSettings(
         _ settings: RecordingSettings,
         to device: AVCaptureDevice?,
-        preferMultiCam: Bool = true
+        preferMultiCam: Bool = true,
+        applyFormat: Bool = true
     ) {
         guard let device = device else { return }
 
@@ -2359,7 +2758,8 @@ class CameraManager: NSObject, ObservableObject {
             defer { device.unlockForConfiguration() }
 
             // Resolution + frame rate: select a matching multi-cam capable format.
-            if let format = selectVideoFormat(
+            // 拍照专用会话保持 4:3 拍照格式，不在这里被重选回录像格式。
+            if applyFormat, let format = selectVideoFormat(
                 for: device,
                 resolution: settings.resolution,
                 frameRate: settings.frameRate,
@@ -2393,6 +2793,15 @@ class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// 画中画布局下小窗视频层的实际内容区：贴纸相框要铺满边框内的照片区（保持 16:9 零裁切），
+    /// 其余款式与分屏布局直接铺满整个小窗视图。
+    private func pipVideoFrame(for pipView: UIView) -> CGRect {
+        guard currentLayout == .pictureInPicture else { return pipView.bounds }
+        let style = effectivePipFrame
+        guard style.isSticker else { return pipView.bounds }
+        return style.frameLayout(in: CGRect(origin: .zero, size: pipView.bounds.size)).photo
+    }
+
     func updatePreviewFrames(mainPreviewView: UIView, pipPreviewView: UIView) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -2409,8 +2818,9 @@ class CameraManager: NSObject, ObservableObject {
             } else {
                 // Normal: previewLayer on main, renderLayer + pipPreviewLayer on pip
                 self.frontPreviewLayer?.frame = mainPreviewView.bounds
-                self.beautyOverlayLayer?.frame = pipPreviewView.bounds
-                self.pipCameraPreviewLayer?.frame = pipPreviewView.bounds
+                let photoFrame = self.pipVideoFrame(for: pipPreviewView)
+                self.beautyOverlayLayer?.frame = photoFrame
+                self.pipCameraPreviewLayer?.frame = photoFrame
             }
         }
     }
@@ -2535,17 +2945,52 @@ class CameraManager: NSObject, ObservableObject {
     func zoom(factor: CGFloat) {
         guard let device = activeCameraDevice else { return }
         guard factor.isFinite, factor > 0 else { return }
+        let recordingNow = isRecording
         sessionQueue.async {
             do {
                 try device.lockForConfiguration()
-                let minZoom = device.minAvailableVideoZoomFactor
+                let virtual = Self.isVirtualMultiWideDevice(device.deviceType)
+                // 虚拟多摄设备锁定某个物理镜头后 minAvailableVideoZoomFactor 会被抬高，捏合基准仍从 1.0 起算
+                let minZoom: CGFloat = virtual ? 1.0 : device.minAvailableVideoZoomFactor
                 let maxZoom = Self.maxSingleZoomFactor(for: device)
                 // Base on the factor we last applied (tracked here on sessionQueue),
                 // not on a main-thread snapshot, so rapid pinch events don't compound.
                 let newFactor = Self.clampZoom(self.currentZoomFactor * factor, min: minZoom, max: maxZoom)
+                var newLens: SingleLens?
+                if virtual, !recordingNow {
+                    let switches = device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+                    let wideBase = Self.wideBaseZoom(deviceType: device.deviceType, minZoom: 1.0, switchOverFactors: switches)
+                    let teleSwitch = switches.first { $0.isFinite && $0 > wideBase }
+                    let lens: SingleLens
+                    if let tele = teleSwitch, newFactor >= tele {
+                        lens = .telephoto
+                    } else if newFactor >= wideBase {
+                        lens = newFactor >= wideBase * 1.5 ? .double : .wide
+                    } else {
+                        lens = .ultraWide
+                    }
+                    newLens = lens
+                    // 捏合跨过切换倍率时同步把物理镜头锁到对应 constituent（否则缩小只会停在当前镜头数字变焦）；
+                    // 仅当物理镜头确实变化时才调用锁定接口，避免连续捏合反复触发管线重配。
+                    if #available(iOS 27.0, *),
+                       device.isPrimaryConstituentDeviceSwitchingBehaviorLockedWithDeviceSupported,
+                       let type = Self.singleLensConstituentType(for: lens),
+                       device.activePrimaryConstituent?.deviceType != type,
+                       let constituent = device.constituentDevices.first(where: { $0.deviceType == type }) {
+                        device.setPrimaryConstituentDeviceSwitchingBehaviorLockedWith(constituent)
+                    }
+                }
                 device.videoZoomFactor = newFactor
                 self.currentZoomFactor = newFactor
                 device.unlockForConfiguration()
+                if let lens = newLens {
+                    DispatchQueue.main.async {
+                        if self.singleLens != lens {
+                            self.singleLens = lens
+                            UserDefaults.standard.set(lens.rawValue, forKey: "singleLens")
+                        }
+                    }
+                }
             } catch {
                 print("Failed to zoom: \(error)")
             }
@@ -2557,6 +3002,63 @@ class CameraManager: NSObject, ObservableObject {
     /// device on the main thread here.
     func zoomEnd() {}
 
+    // MARK: - 实时字幕（录制期流式端侧识别）
+
+    /// 给会话挂一路音频数据输出，把麦克风 LPCM 采样旁路给流式字幕识别；
+    /// 录制仍由 movie output 的音频连接负责，这里只读不写。
+    nonisolated private static func attachCaptionAudioOutput(
+        to session: AVCaptureSession,
+        audioPorts: [AVCaptureInput.Port]
+    ) -> AVCaptureAudioDataOutput? {
+        let output = AVCaptureAudioDataOutput()
+        guard session.canAddOutput(output) else {
+            print("[Captions] caption audio output rejected")
+            return nil
+        }
+        session.addOutputWithNoConnections(output)
+        let conn = AVCaptureConnection(inputPorts: audioPorts, output: output)
+        guard session.canAddConnection(conn) else {
+            session.removeOutput(output)
+            print("[Captions] caption audio connection rejected")
+            return nil
+        }
+        session.addConnection(conn)
+        output.setSampleBufferDelegate(CaptionAudioTap.shared, queue: CaptionAudioTap.shared.queue)
+        return output
+    }
+
+    /// 录制开始时启动屏幕实时字幕（Pro 且开启字幕才启动；未授权时请求后补开）。
+    private func startLiveCaptionIfNeeded() {
+        guard captionsEnabled, PurchaseManager.shared.isPro else { return }
+        liveCaptionText = nil
+        if LiveCaptionStream.hasSpeechAuthorization {
+            startLiveCaptionStream()
+        } else if LiveCaptionStream.isSpeechAuthorizationUndetermined {
+            CaptionManager.shared.requestAuthorization { [weak self] state in
+                guard state == .authorized else { return }
+                Task { @MainActor in
+                    guard let self = self, self.isRecording else { return }
+                    self.startLiveCaptionStream()
+                }
+            }
+        }
+    }
+
+    private func startLiveCaptionStream() {
+        let started = LiveCaptionStream.shared.start(language: captionLanguage) { [weak self] text in
+            guard let self = self, self.isRecording else { return }
+            self.liveCaptionText = text
+        }
+        if !started {
+            print("[Captions] live recognition unavailable on this device/locale")
+        }
+    }
+
+    private func stopLiveCaption() {
+        LiveCaptionStream.shared.stop()
+        if liveCaptionText != nil { liveCaptionText = nil }
+    }
+
     /// Stops and releases the active capture session (dual or single) and its layers.
     /// Keeps preview view refs when switching modes so the new session can attach to them.
     private func clearActiveSession(clearPreviewViewRefs: Bool) {
@@ -2564,15 +3066,12 @@ class CameraManager: NSObject, ObservableObject {
         let single = singleSession
         let queue = sessionQueue
         singleModeGate.setEnabled(false)
-        queue.async {
-            multi?.stopRunning()
-            single?.stopRunning()
-            self.currentZoomFactor = 1.0
-        }
 
         beautyVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
         rearVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
         singleVideoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+        captionAudioOutput?.setSampleBufferDelegate(nil, queue: nil)
+        stopLiveCaption()
         photoFrameStore.clear()
         videoProcessingQueue.async {
             self.beautyFilterManager.resetFaceTracking()
@@ -2608,17 +3107,30 @@ class CameraManager: NSObject, ObservableObject {
         frontInput = nil
         backInput = nil
         audioInput = nil
+        captionAudioOutput = nil
         singleInput = nil
         singleAudioInput = nil
         frontCamera = nil
         backCamera = nil
         singleCamera = nil
         physicalBackCamera = nil
+        // 预览层不能在主线程释放：AVCaptureVideoPreviewLayer 的 dealloc 会同步等会话图重建
+        // （_commitConfigurationAndSkipWait），App 退出时主线程被卡死 >5s 会被看门狗
+        // 0x8BADF00D 杀掉（2026-12-31 14:19 崩溃日志）。交给 sessionQueue 在 stopRunning 之后释放。
+        let stalePreviewLayers: [AVCaptureVideoPreviewLayer] = [
+            frontPreviewLayer, backPreviewLayer, pipCameraPreviewLayer, physicalFrontPreviewLayer
+        ].compactMap { $0 }
         frontPreviewLayer = nil
         backPreviewLayer = nil
         pipCameraPreviewLayer = nil
         physicalFrontPreviewLayer = nil
         beautyOverlayLayer = nil
+        queue.async {
+            multi?.stopRunning()
+            single?.stopRunning()
+            stalePreviewLayers.forEach { $0.session = nil }
+            self.currentZoomFactor = 1.0
+        }
         beautyVideoDataOutput = nil
         rearVideoDataOutput = nil
         singleVideoDataOutput = nil
@@ -2626,6 +3138,8 @@ class CameraManager: NSObject, ObservableObject {
         rearPhotoOutput = nil
         selfiePhotoOutput = nil
         photoOutputsConfigured = false
+        singlePhotoSessionActive = false
+        pendingStyleSessionRebuild = false
         isConfiguringSession = false
         isCapturingPhoto = false
         photoFlash = false
@@ -2653,6 +3167,7 @@ class CameraManager: NSObject, ObservableObject {
         lifecycleObserversRegistered = false
         pendingPermissionRequest = nil
 
+        stopLiveCaption()
         clearActiveSession(clearPreviewViewRefs: true)
 
         photoToastWorkItem?.cancel()
@@ -2770,6 +3285,7 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
 
     /// Called when both front and back (or single) recordings are complete
     private func handleAllRecordingsCompleted() {
+        stopLiveCaption()
         let urls = completedRecordingURLs
         let currentSettings = settings
         let layout = recordingLayout
@@ -2827,7 +3343,7 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
     ) async {
         let snapshot = effectiveBeautySnapshot()
         let pro = PurchaseManager.shared.isPro
-        // 基础人像美颜对所有用户烘入（开启与否跟随用户设置）；滤镜/精修/抠像等进阶项已由
+        // 基础人像美颜对所有用户烘入（开启与否跟随用户设置）；滤镜/精修等进阶项已由
         // effectiveBeautySnapshot 按 Pro 剥离；字幕保持仅 Pro。
         let effectsOn = BeautyFilterManager.needsProcessing(snapshot)
         let wantCaptions = captionsEnabled && pro
@@ -2931,7 +3447,7 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
             }
         }
 
-        // Stage D: 合成成片 —— 单次编码：主画面 + 人像 + 美颜/滤镜/抠像 + 字幕 + 水印，
+        // Stage D: 合成成片 —— 单次编码：主画面 + 人像 + 美颜/滤镜 + 字幕 + 水印，
         // 一并烘进一个 AVAssetWriter 会话（人像直接从原始自拍读取，不再先烘后合成）。
         if compositeOn, let rURL = rearURL, let sURL = selfieURL {
             stages.append { [weak self] in
@@ -3147,7 +3663,7 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
         }
     }
 
-    /// 单次编码合成成片：把主画面、人像、美颜/滤镜/抠像、字幕、水印一并烘进一个 AVAssetWriter 会话。
+    /// 单次编码合成成片：把主画面、人像、美颜/滤镜、字幕、水印一并烘进一个 AVAssetWriter 会话。
     /// 失败时回退到旧的「先烘/复用烘片 + VideoCompositor 多趟合成」，保证成片不丢。
     private func exportCompositeUnified(
         mainURL: URL,
@@ -3187,6 +3703,9 @@ extension CameraManager: AVCaptureFileOutputRecordingDelegate {
                 mainURL: mainURL,
                 overlayURL: overlayRawURL,
                 layout: bakerLayout,
+                frame: effectivePipFrame,
+                frameColor: effectivePipFrameColor,
+                pipAnchor: currentPiPAnchor,
                 outputSize: outputSize,
                 settings: snapshot,
                 applyEffects: effectsOn,

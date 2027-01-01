@@ -3,7 +3,7 @@ import Foundation
 import CoreImage
 import UIKit
 
-/// 把美颜 / 滤镜 / 抠像背景 / 字幕「烘」进已录制的视频文件。
+/// 把美颜 / 滤镜 / 字幕「烘」进已录制的视频文件。
 ///
 /// 采用 AVAssetReader → CIImage(逐帧处理) → AVAssetWriter 手动管线，
 /// 因为 AVAssetExportSession 无法提供逐帧 CoreImage 控制。音频直通拷贝。
@@ -54,6 +54,9 @@ struct EffectBaker {
 
         let naturalSize = try await videoTrack.load(.naturalSize)
         let preferredTransform = try await videoTrack.load(.preferredTransform)
+        // 与 CompositeBaker 同因：真机 AVAssetReader 的 BGRA 缓冲不带色彩附件，需从轨道
+        // format description 读源色域（HLG）显式标注，否则烘焙成片整体发白。
+        let sourceColorSpace = await CompositeBaker.sourceColorSpace(of: videoTrack)
         let assetDuration = try await asset.load(.duration)
         let timeRange = CMTimeRange(start: .zero, duration: assetDuration)
 
@@ -106,6 +109,12 @@ struct EffectBaker {
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: renderWidth,
             AVVideoHeightKey: renderHeight,
+            // 成片固定 SDR BT.709：渲染端已转 SDR（见 renderForExport），这里显式打标签，避免播放器误判色域。
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: bitrate,
                 AVVideoMaxKeyFrameIntervalKey: 60,
@@ -191,6 +200,7 @@ struct EffectBaker {
             renderer: renderer,
             settings: settings,
             preferredTransform: preferredTransform,
+            sourceColorSpace: sourceColorSpace,
             hasEffects: hasEffects,
             hasCaptions: hasCaptions,
             captions: captions,
@@ -277,8 +287,18 @@ struct EffectBaker {
     /// 把原始（未旋转）像素缓冲转换为直立、原点对齐的 CIImage。
     /// preferredTransform 定义在 Y 向下的 AVFoundation 坐标系，需换算到 CIImage 的 Y 向上坐标系，
     /// 否则竖屏素材会被多翻一次、成片倒立 180°。
-    private static func uprightCIImage(from buffer: CVImageBuffer, transform: CGAffineTransform) -> CIImage? {
-        let ci = CIImage(cvPixelBuffer: buffer)
+    /// `sourceColorSpace` 非 nil 时显式标注源帧色域（真机 AVAssetReader 缓冲不带色彩附件）。
+    private static func uprightCIImage(
+        from buffer: CVImageBuffer,
+        transform: CGAffineTransform,
+        sourceColorSpace: CGColorSpace? = nil
+    ) -> CIImage? {
+        let ci: CIImage
+        if let sourceColorSpace = sourceColorSpace {
+            ci = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: sourceColorSpace])
+        } else {
+            ci = CIImage(cvPixelBuffer: buffer)
+        }
         let size = ci.extent.size
         guard size.width > 0, size.height > 0 else { return nil }
         let oriented = transform.isIdentity
@@ -405,6 +425,7 @@ struct EffectBaker {
         private let renderer: ExportRendererBox
         private let settings: BeautyFilterManager.Settings
         private let preferredTransform: CGAffineTransform
+        private let sourceColorSpace: CGColorSpace?
         private let hasEffects: Bool
         private let hasCaptions: Bool
         private let captions: [CaptionSegment]
@@ -425,6 +446,7 @@ struct EffectBaker {
             renderer: ExportRendererBox,
             settings: BeautyFilterManager.Settings,
             preferredTransform: CGAffineTransform,
+            sourceColorSpace: CGColorSpace?,
             hasEffects: Bool,
             hasCaptions: Bool,
             captions: [CaptionSegment],
@@ -442,6 +464,7 @@ struct EffectBaker {
             self.renderer = renderer
             self.settings = settings
             self.preferredTransform = preferredTransform
+            self.sourceColorSpace = sourceColorSpace
             self.hasEffects = hasEffects
             self.hasCaptions = hasCaptions
             self.captions = captions
@@ -453,42 +476,54 @@ struct EffectBaker {
 
         func run() {
             while !videoDone, videoInput.isReadyForMoreMediaData {
-                guard !runState.timedOut, reader.status == .reading,
-                      let sample = videoOutput.copyNextSampleBuffer() else {
-                    finishVideo()
-                    return
-                }
-                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-                if firstPTS == nil { firstPTS = pts }
-                runState.recordLastPTS(pts)
-                let seconds = CMTimeGetSeconds(pts - (firstPTS ?? .zero))
+                // 必须逐帧排空 autorelease 池：不排空则逐帧 CoreImage 中间产物在
+                // 串行队列线程上累积，会涨到 Jetsam per-process-limit 杀进程。
+                let keepGoing = autoreleasepool { step() }
+                if !keepGoing { return }
+            }
+        }
 
-                guard let ib = CMSampleBufferGetImageBuffer(sample) else { continue }
+        private func step() -> Bool {
+            guard !runState.timedOut, reader.status == .reading,
+                  let sample = videoOutput.copyNextSampleBuffer() else {
+                finishVideo()
+                return false
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if firstPTS == nil { firstPTS = pts }
+            runState.recordLastPTS(pts)
+            let seconds = CMTimeGetSeconds(pts - (firstPTS ?? .zero))
 
-                // 原始（未旋转）像素 → 应用 preferredTransform 得到直立 CIImage
-                guard let upright = EffectBaker.uprightCIImage(from: ib, transform: preferredTransform) else { continue }
+            guard let ib = CMSampleBufferGetImageBuffer(sample) else { return true }
 
-                let processed = hasEffects
+            // 原始（未旋转）像素 → 应用 preferredTransform 得到直立 CIImage
+            guard let upright = EffectBaker.uprightCIImage(from: ib, transform: preferredTransform,
+                                                           sourceColorSpace: sourceColorSpace) else { return true }
+
+            // 与 CompositeBaker 同因：合成/渲染前先物化成 sRGB，避免真机 HLG 源帧渲染不转换。
+            let processed = renderer.manager.materializeForExport(
+                hasEffects
                     ? renderer.manager.processImageForExport(upright, settings: settings)
                     : upright
+            )
 
-                guard let outPB = EffectBaker.allocateBuffer(from: pixelAdapter) else { continue }
-                renderer.manager.renderForExport(processed, to: outPB)
+            guard let outPB = EffectBaker.allocateBuffer(from: pixelAdapter) else { return true }
+            renderer.manager.renderForExport(processed, to: outPB)
 
-                if hasCaptions {
-                    EffectBaker.drawCaptions(seconds: seconds, segments: captions,
-                                             into: outPB, size: CGSize(width: renderWidth, height: renderHeight))
-                }
-                if !pixelAdapter.append(outPB, withPresentationTime: pts) {
-                    runState.markAppendFailed()
-                    finishVideo()
-                    return
-                }
-
-                if totalSeconds > 0 {
-                    progress(min(1.0, seconds / totalSeconds))
-                }
+            if hasCaptions {
+                EffectBaker.drawCaptions(seconds: seconds, segments: captions,
+                                         into: outPB, size: CGSize(width: renderWidth, height: renderHeight))
             }
+            if !pixelAdapter.append(outPB, withPresentationTime: pts) {
+                runState.markAppendFailed()
+                finishVideo()
+                return false
+            }
+
+            if totalSeconds > 0 {
+                progress(min(1.0, seconds / totalSeconds))
+            }
+            return true
         }
 
         private func finishVideo() {

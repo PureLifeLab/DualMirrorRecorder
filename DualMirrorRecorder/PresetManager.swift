@@ -21,8 +21,7 @@ struct RecordingPreset: Codable, Identifiable {
     var filterStyleID: String?
     var lipTintEnabled: Bool?
     var retouchIntensity: Float?
-    // 虚拟背景 / 实时字幕（可选，兼容旧预设 JSON）
-    var backgroundModeRaw: String?
+    // 实时字幕（可选，兼容旧预设 JSON；已删的 backgroundModeRaw 键解码时被忽略）
     var captionsEnabled: Bool?
     var captionLanguageRaw: String?
     var showWatermark: Bool
@@ -57,8 +56,6 @@ struct RecordingPreset: Codable, Identifiable {
         // 基础人像美颜（beautyEnabled/beautyIntensity）对全部用户开放，不计入 Pro 依赖。
         if effectiveStyleID != FilterStyle.original.rawValue { return true }
         if lipTintEnabled ?? false { return true }
-        // 已下架的背景档（绿幕/摄影棚灰/夜空蓝）在 apply 时回退为 off，不该据此要 Pro。
-        if (BeautyFilterManager.BackgroundMode(rawValue: backgroundModeRaw ?? "off") ?? .off) != .off { return true }
         if captionsEnabled ?? false { return true }
         return false
     }
@@ -99,7 +96,6 @@ struct RecordingPreset: Codable, Identifiable {
         filterStyleID: String? = nil,
         lipTintEnabled: Bool? = nil,
         retouchIntensity: Float? = nil,
-        backgroundModeRaw: String? = nil,
         captionsEnabled: Bool? = nil,
         captionLanguageRaw: String? = nil,
         showWatermark: Bool = false,
@@ -127,7 +123,6 @@ struct RecordingPreset: Codable, Identifiable {
         self.filterStyleID = filterStyleID
         self.lipTintEnabled = lipTintEnabled
         self.retouchIntensity = retouchIntensity
-        self.backgroundModeRaw = backgroundModeRaw
         self.captionsEnabled = captionsEnabled
         self.captionLanguageRaw = captionLanguageRaw
         self.showWatermark = showWatermark
@@ -197,7 +192,6 @@ class PresetManager: ObservableObject {
         cameraManager.filterStyleID = preset.effectiveStyleID
         cameraManager.lipTintEnabled = preset.lipTintEnabled ?? false
         cameraManager.retouchIntensity = preset.retouchIntensity ?? 0.5
-        cameraManager.backgroundMode = BeautyFilterManager.BackgroundMode(rawValue: preset.backgroundModeRaw ?? "off") ?? .off
         cameraManager.captionsEnabled = preset.captionsEnabled ?? false
         cameraManager.captionLanguage = CaptionLanguage(rawValue: preset.captionLanguageRaw ?? "auto") ?? .auto
         cameraManager.showWatermark = preset.showWatermark
@@ -228,7 +222,6 @@ class PresetManager: ObservableObject {
             filterStyleID: cameraManager.filterStyleID,
             lipTintEnabled: cameraManager.lipTintEnabled,
             retouchIntensity: cameraManager.retouchIntensity,
-            backgroundModeRaw: cameraManager.backgroundMode.rawValue,
             captionsEnabled: cameraManager.captionsEnabled,
             captionLanguageRaw: cameraManager.captionLanguage.rawValue,
             showWatermark: cameraManager.showWatermark,

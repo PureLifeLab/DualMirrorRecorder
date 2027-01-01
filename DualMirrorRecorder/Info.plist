@@ -47,7 +47,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Used to save finished recordings and photos to your photo library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Used after recording to transcribe speech into captions on-device and burn them into the video. Recognition runs entirely offline; audio is never uploaded.</string>
+	<string>Used during recording to show live captions on screen, and after recording to transcribe speech into captions burned into the video. Recognition runs entirely offline; audio is never uploaded.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

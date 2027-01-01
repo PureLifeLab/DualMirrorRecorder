@@ -6,4 +6,4 @@ CFBundleName = "DualView Camera";
 NSCameraUsageDescription = "Dùng để quay đồng thời cả hai camera và chụp ảnh hai camera với hiệu ứng làm đẹp thời gian thực. Mọi hình ảnh được xử lý trên thiết bị và không bao giờ được tải lên.";
 NSMicrophoneUsageDescription = "Dùng để ghi âm thanh xung quanh khi quay video; chỉ truy cập khi cần.";
 NSPhotoLibraryAddUsageDescription = "Dùng để lưu các video và ảnh đã hoàn tất vào thư viện ảnh của bạn.";
-NSSpeechRecognitionUsageDescription = "Dùng sau khi quay để chuyển giọng nói thành phụ đề ngay trên thiết bị và gắn cứng vào video. Việc nhận dạng diễn ra hoàn toàn ngoại tuyến; âm thanh không bao giờ được tải lên.";
+NSSpeechRecognitionUsageDescription = "Dùng trong khi quay để hiển thị phụ đề trực tiếp trên màn hình, và sau khi quay để chuyển giọng nói thành phụ đề ngay trên thiết bị và gắn cứng vào video. Việc nhận dạng diễn ra hoàn toàn ngoại tuyến; âm thanh không bao giờ được tải lên.";
